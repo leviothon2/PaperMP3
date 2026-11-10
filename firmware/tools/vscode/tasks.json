@@ -1,0 +1,49 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build firmware",
+      "type": "shell",
+      "command": "cmake --preset release; cmake --build --preset release",
+      "options": { "cwd": "${workspaceFolder}" },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "Flash: ST-LINK (CubeProgrammer, SWD 480 kHz)",
+      "type": "process",
+      "command": "${config:eink.programmerCli}",
+      "args": ["-c", "port=SWD", "freq=480", "mode=Normal", "reset=SWrst",
+               "-d", "${workspaceFolder}/build/eink_mp3.hex", "-v", "-rst"],
+      "dependsOn": "Build firmware",
+      "problemMatcher": []
+    },
+    {
+      "label": "Flash: USB update mode (CubeProgrammer DFU)",
+      "type": "process",
+      "command": "${config:eink.programmerCli}",
+      "args": ["-c", "port=USB1",
+               "-d", "${workspaceFolder}/build/eink_mp3.hex", "-v", "-s", "0x08000000"],
+      "dependsOn": "Build firmware",
+      "problemMatcher": []
+    },
+    {
+      "label": "Flash: nanoDAP / CMSIS-DAP (OpenOCD)",
+      "type": "process",
+      "command": "${config:eink.openocd}",
+      "args": ["-f", "${workspaceFolder}/tools/openocd-cmsis-dap.cfg",
+               "-c", "program {${workspaceFolder}/build/eink_mp3.elf} verify reset exit"],
+      "dependsOn": "Build firmware",
+      "problemMatcher": []
+    },
+    {
+      "label": "Flash: ST-LINK clone (OpenOCD)",
+      "type": "process",
+      "command": "${config:eink.openocd}",
+      "args": ["-f", "${workspaceFolder}/tools/openocd-stlink.cfg",
+               "-c", "program {${workspaceFolder}/build/eink_mp3.elf} verify reset exit"],
+      "dependsOn": "Build firmware",
+      "problemMatcher": []
+    }
+  ]
+}

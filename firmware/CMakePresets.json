@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 22, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "E-ink MP3 player (STM32U575, release)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PC3_PMIC_IRQ": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    },
+    {
+      "name": "release-pc3-rail",
+      "inherits": "release",
+      "displayName": "Release, PC3 drives the 3.3 V rail (VBUS polled)",
+      "binaryDir": "${sourceDir}/build-pc3rail",
+      "cacheVariables": { "PC3_PMIC_IRQ": "OFF" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "release", "configurePreset": "release", "displayName": "Build firmware" },
+    { "name": "release-pc3-rail", "configurePreset": "release-pc3-rail" }
+  ]
+}

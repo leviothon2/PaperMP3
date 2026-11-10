@@ -1,0 +1,38 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug: ST-LINK (OpenOCD)",
+      "type": "cortex-debug",
+      "request": "launch",
+      "servertype": "openocd",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/eink_mp3.elf",
+      "configFiles": ["${workspaceFolder}/tools/openocd-stlink.cfg"],
+      "runToEntryPoint": "main",
+      "preLaunchTask": "Build firmware"
+    },
+    {
+      "name": "Debug: nanoDAP / CMSIS-DAP (OpenOCD)",
+      "type": "cortex-debug",
+      "request": "launch",
+      "servertype": "openocd",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/eink_mp3.elf",
+      "configFiles": ["${workspaceFolder}/tools/openocd-cmsis-dap.cfg"],
+      "runToEntryPoint": "main",
+      "preLaunchTask": "Build firmware"
+    },
+    {
+      "name": "Debug: STLINK-V3 (ST GDB server, needs STM32CubeCLT)",
+      "type": "cortex-debug",
+      "request": "launch",
+      "servertype": "stlink",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/eink_mp3.elf",
+      "device": "STM32U575RG",
+      "runToEntryPoint": "main",
+      "preLaunchTask": "Build firmware"
+    }
+  ]
+}

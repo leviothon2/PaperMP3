@@ -1,0 +1,16 @@
+{
+  // CMake Tools: use CMakePresets.json (preset "release").
+  "cmake.useCMakePresets": "always",
+  "cmake.configureOnOpen": true,
+  "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+  "C_Cpp.default.configurationProvider": "ms-vscode.cmake-tools",
+
+  // Paths used by the Flash tasks in tasks.json - edit if installed elsewhere.
+  "eink.programmerCli": "C:/Program Files/STMicroelectronics/STM32Cube/STM32CubeProgrammer/bin/STM32_Programmer_CLI.exe",
+  "eink.openocd": "openocd",
+
+  // Cortex-Debug: folder holding arm-none-eabi-gdb.exe (leave empty if on PATH),
+  // e.g. "C:/ST/STM32CubeCLT_1.18.0/GNU-tools-for-STM32/bin".
+  "cortex-debug.armToolchainPath": "",
+  "cortex-debug.openocdPath": "openocd"
+}
