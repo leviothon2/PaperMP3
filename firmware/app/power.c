@@ -187,9 +187,44 @@ static bool sleep_blocked(void)
            library_state() == LIB_BUILDING || library_state() == LIB_SCANNING;
 }
 
+static bool s_sleep_req;
+void power_request_sleep(void) { s_sleep_req = true; }
+
+void power_panel_service(void)
+{
+    if (!eink_wants_rail_cycle()) return;
+    if (player_state() == PLAYER_PLAYING || usb_app_active()) return;
+    diag_step(STEP_SLEEP);
+    uint32_t card_id = sdcard_card_id();
+    player_prepare_sleep();                     /* files closed, paused    */
+    settings_flush();
+    settings_unmount();
+    sdcard_power_off();                         /* pins hi-Z before the rail drops */
+    eink_power_off();                           /* OE low, A side low      */
+    power_rail_3v3(false);
+    HAL_Delay(PWR_3V3_RECOVER_OFF_MS);
+    power_rail_3v3(true);
+    eink_power_on();
+    eink_rail_cycled();
+    bool same_card = false;
+    if (settings_card_start()) {
+        uint32_t id = sdcard_card_id();
+        same_card = (id != 0 && id == card_id);
+        if (same_card) settings_remount_quiet();
+        else           settings_mount();
+    }
+    player_after_wake(same_card);
+    ui_after_wake();
+}
+
 void power_poll(void)
 {
-    if (sleep_blocked()) { s_last_activity = HAL_GetTick(); return; }
+    if (sleep_blocked()) { s_last_activity = HAL_GetTick(); s_sleep_req = false; return; }
+    if (s_sleep_req) {
+        s_sleep_req = false;
+        power_sleep_now();
+        return;
+    }
 
     uint32_t timeout = power_timeout_ms(settings_get()->sleep_timeout);
     if (!timeout) return;                       /* "never"                 */
@@ -376,7 +411,7 @@ void power_sleep_now(void)
     __HAL_GPIO_EXTI_CLEAR_IT(SD_CD_PIN);
     HAL_NVIC_EnableIRQ(SD_CD_EXTI_IRQn);
     bool same_card = false;
-    if (sdcard_init()) {
+    if (settings_card_start()) {
         uint32_t id = sdcard_card_id();
         same_card = (id != 0 && id == card_id);
         if (same_card) settings_remount_quiet();

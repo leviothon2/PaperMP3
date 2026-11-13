@@ -156,7 +156,7 @@ static void stop_personality(void)
         s_state = USB_CHARGE;            /* storage no longer owned       */
         /* settings_mount() re-reads settings.txt (the host may have
          * edited it), re-lists playlists and marks Play all stale.       */
-        if (sdcard_ready() || sdcard_init()) settings_mount();
+        if (sdcard_ready() || settings_card_start()) settings_mount();
     }
 }
 
@@ -252,6 +252,9 @@ static void uac_pump(void)
             frames[i] = (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) |
                                   ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
         }
+        /* 2.7.0 headphone gate: the stream is still consumed (the host's
+         * feedback loop needs that) but silence goes to the DAC.          */
+        if (!player_output_allowed()) memset(frames, 0, nf * 2u * sizeof frames[0]);
         pipe_push_pcm(frames, nf);
         if (!nf) break;
     }

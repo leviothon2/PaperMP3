@@ -2,7 +2,7 @@
 
 STM32U575RGT6 · CS43131 DAC/HP-amp · nPM1300 PMIC · SSD1681 1.54" 200×200 e-ink · microSD (SDMMC1 via TXS02612) · USB-C.
 
-**Firmware 2.6.7 (beta)** — the +3.3 V rail (SD card, display, VDDUSB) now stays **on** during sleep, with the SD card idle; the 2.6.6 wake rework is withdrawn until its USB/SD instability is understood. 2.6.5: volume indicator in the status bar, Now Playing without the elapsed-time counter (bar at the bottom, wider, even 3-px gaps). 2.6.4 added Settings → Force charge (battery without thermistor, max 350 mA) and a Charger status row; the USB current limit is written on plug-in only and VBUS is polled only while plugged in. Built on 2.6.3: 2.6.1 (USB-menu hang fixed) with the register partial waveform removed and gentler menu refreshes: screen changes in menus no longer flash (quick refresh + reinforcing pass), and the periodic clean-up uses the panel's shorter hot-weather waveform when warm. 2.6.0 added, on top of 2.5.0 stable: SD-card firmware update with automatic rollback, music library (Music / Artists / Albums), gapless playback, 10-band EQ, native 48 kHz-family playback, optional fuel gauge, three text sizes. **Hardware revision: "Schematic1 V2" (MP3 mainboard V2, 2026-10-06).** See `CHANGELOG.md` for everything that changed.
+**Firmware 2.7.1 (beta)** — 2.7.0 with headphone detect fixed (internal pull-up on the codec INT line, which V2 lacks; no lost plug/unplug events; see `CHANGELOG.md`). 2.7.0: the panel is now driven by a fork of InkBoy's display driver (github.com/kuslota/InkBoy), carried over from the display-test firmware together with its hardened SD-card driver, settings kept in internal flash and adjustable key timing. Menus and song changes no longer flash; a clean refresh runs every so often. New on top: a headphone gate (no playback with the jack empty), a quick menu on Now Playing (sleep timer, remove from playlist, loop song, podcast speed, the queue), podcasts from `/Podcasts` with a position per episode, a new main-menu order, **Device settings** with sections, lists that wrap around and five cursor styles. **2.7.0 has not run on the board yet**; it builds cleanly and its PC-side tests pass. 2.6.7 (rail stays on during sleep) is the base. **Hardware revision: "Schematic1 V2" (MP3 mainboard V2).** See `CHANGELOG.md` for everything that changed, and `docs/DISPLAY.md` for the display driver.
 
 Formats: MP3, FLAC, WAV, M4A/AAC (LC + HE-AAC), Opus, DSD (DSF/DFF) as DoP — DSD64 and DSD128; DSD256 files are skipped (V2 has no native DSD wiring, see below).
 
@@ -13,15 +13,21 @@ Formats: MP3, FLAC, WAV, M4A/AAC (LC + HE-AAC), Opus, DSD (DSF/DFF) as DoP — D
 ```
 Core/        entry point, clock tree, IRQ handlers, HAL config, board.h (pin map),
              syscalls (heap)
-drivers/     eink (SSD1681), gfx (2-bpp renderer), buttons, i2c_bus,
+Core/esp_compat  the few ESP-IDF calls InkBoy's display code uses (2.7.0)
+drivers/     eink (panel front-end), ssd1681_fast/ + inkboy/ (InkBoy display
+             driver fork, 2.7.0), gfx (1-bpp renderer), buttons, i2c_bus,
              cs43131, npm1300, sdcard, sai_audio
 audio/       decoder dispatch, ogg demux, resampler, pipeline (ring+DMA, DoP),
-             dsd (DSF/DFF -> DoP), tags (+JPEG album art)
-app/         power (sleep/wake), player state machine, playlist, settings, ui,
-             usb (MSC/UAC2), diskio
+             dsd (DSF/DFF -> DoP), tags (+JPEG album art), timestretch
+             (podcast speed)
+app/         power (sleep/wake), player state machine, playlist, podcast,
+             settings (+ flash_store), ui, usb (MSC/UAC2), diskio
+docs/        DISPLAY.md: display driver fork, file map, rules
 assets/      bitmap fonts (generated from DejaVu by tools/gen_font.py)
 ld/ cmake/   linker script, toolchain file
-tools/       gen_font.py, build_windows.ps1
+tools/       gen_font.py, build_windows.ps1, check_safety.py (panel command
+             audit), host_test/ (driver, time stretcher and card code on the
+             PC), ui_sim/ (the real ui.c on the PC, screens to PNG)
 third_party/ fetch.sh pins: STM32CubeU5 (HAL + CMSIS submodules), FatFs R0.15,
              dr_libs, minimp4, picojpeg, helix-aac, libopus (fixed-point),
              TinyUSB 0.17
@@ -51,7 +57,9 @@ cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DCMAKE
 cmake --build build
 ```
 
-Produces `build/eink_mp3.elf/.bin/.hex`. Current image: **≈ 359 KB flash (34 %)**, **≈ 591 KB RAM (75 %)** including the 160 KB heap and 48 KB stack. The decode paths (Opus, Helix AAC, decoder glue, resampler, pipeline) are built `-O2`; everything else `-Os`.
+Produces `build/eink_mp3.elf/.bin/.hex`. Current image: **≈ 474 KB of the 504 KB a bank may hold** (the last 8 KB page keeps the settings), **RAM 99.7 %** including the 160 KB heap and 48 KB stack — 2 KB of static RAM is spare, so a new static buffer has to replace an old one.
+
+Checks that need no board: `tools/host_test/run.sh` (panel driver against a fake SSD1681, time stretcher, card code on a RAM disk), `tools/ui_sim/run.sh` (every screen through the real `ui.c`, written to PNG) and `python3 tools/check_safety.py`. The decode paths (Opus, Helix AAC, decoder glue, resampler, pipeline) are built `-O2`; everything else `-Os`.
 
 ## Flash
 
@@ -65,10 +73,14 @@ SWD (recommended during bring-up): `st-flash write build/eink_mp3.bin 0x08000000
 /Music/...            audio files (any folder tree; "Play all" scans here,
                       or the whole card if /Music is absent)
 /Playlists/<name>.m3u playlist name = file name; one path per line
+/Podcasts/...         podcast episodes (2.7.0; sub-folders allowed). Listed
+                      under Podcasts, never mixed into the music lists
 /settings.txt         human-editable settings + resume state (auto-created)
 /crashlog.txt         one line per unexpected restart (fault/brownout/watchdog)
 /Firmware/*.bin       firmware images offered under Settings > Firmware
-/.eplayer/            music-library index (rebuilt automatically, safe to delete)
+/.eplayer/            music-library index (rebuilt automatically, safe to delete);
+                      podcasts.idx (episode list) and podcasts.dat (positions -
+                      deleting it marks every episode as new)
 ```
 
 Playlist files must end in `.m3u`, `.m3u8` or `.txt`; hidden files (macOS `._name.m3u`, `desktop.ini`) are ignored. The "Play all" index (`/.playall.idx`) is rebuilt on the first Play all after every mount (power-up, card insert, end of a USB-storage session), so music copied with a card reader appears without deleting it by hand.
@@ -127,9 +139,13 @@ Full rationale (including the LVGL / 1-bpp / grayscale trade-offs) lives in `../
 
 **DSD on V2 = DoP.** The V2 schematic leaves the CS43131's native DSD port (DSDA/DSDB/DSDCLK) unconnected, and PB3/PC3 — the V1 DSD pins — are now SWO and the 3.3 V rail enable. DSD files are therefore sent as **DoP** (DSD-over-PCM: 16 DSD bits + 0x05/0xFA marker per 24-bit sample) on the normal I²S link, and the DAC routes the ASP into its DSD processor (`DSD_SRC = ASP`). DSD64 → 176.4 kHz frames (same link rate as 176.4 k PCM). DSD128 → 352.8 kHz frames, i.e. a 22.58 MHz I²S bit clock, above what the STM32U5 SAI is specified for as a slave transmitter at 1.8 V — verify on hardware. DSD256 would need 705.6 kHz, beyond the CS43131 serial port, so those files are skipped. The DoP markers are stamped in the DMA callback, so they alternate correctly even through underruns and pauses (which are filled with DSD silence, not PCM zeros).
 
-**E-ink strategy.** Black and white only: grays (separators, secondary text, scroll track) are 2×2 ordered dot patterns and album art is Floyd-Steinberg dithered, so every refresh uses one of the panel's factory OTP waveforms (the experimental register-loaded 4-gray LUT was removed in 2.5.0, the register partial waveform of 2.5.1–2.6.2 in 2.6.3). Refreshes are blocking (0.3–2 s), so the decoder and USB stack are serviced from inside the refresh wait; the audio ring only holds ~186 ms. Partial refreshes leave the panel's analog boosters on (update control `0xFC`) and the boosters are switched off (`0x83`) 1.5 s after the last one, so a burst of menu steps doesn't pay the booster start-up each time. Held keys never queue more than one auto-repeat, and lists scroll a page at a time. Partial refreshes support **windowing**: the battery icon and progress bar update via *threshold ticks* — the widget redraws only when its fill edge crosses a 1-px column (~5.5 % of charge, ~2 s of a 4-min track), and only that widget's rows/columns are re-driven. **Refresh policy (2.6.3).** Now Playing gets a normal full refresh on entry, track change and every N partials (album art is where ghosting shows, and music is playing anyway). In menus with **Menu refresh: gentle** (default) a screen change is a partial followed by a *reinforcing pass* — RED RAM set to the inverse of the new image, so every pixel is driven once more towards its own colour — which removes most ghosting with no flash; after N partials (a reinforcing pass counts as two) menus get a *fast* full refresh, the OTP's hot-weather waveform selected by writing 100 °C to the temperature register (0x1A, then 0x91 / 0xC7), used only when the nPM1300 die is ≥ 15 °C (≥ 30 °C while charging). **Classic** = full refresh on every screen change (2.6.1). N is the user-facing "Anim speed" setting (8/30/120) — your chosen ghosting tolerance. "Contrast" biases VSH/VSL/VCOM around the OTP values (level 2 = factory). **Dark mode** (Settings) inverts all four levels at render time — free, no extra buffer.
+**E-ink strategy (2.7.0).** The default **fast** drive is InkBoy's: after one clean refresh the controller holds a register-loaded one-frame waveform, and a screen change is a burst of ~20 ms scans in which only the pixels that change are driven, 8 pulses each (per-pixel counters in `drivers/inkboy/drive_counters.c`). The burst is delivered one scan per main-loop lap, so keys are read between scans and a new frame simply replaces the target. Clean (flashing) refreshes: at session start, on **Full refresh** (often / normal / rarely = 40 / 120 / 250 screen changes) and before the driver's 2400-scan limit. The **classic** drive (Device settings, and automatically during USB modes, for the boot screen and after a fault restart) is the 2.6.x behaviour described below, minus the hot-weather "fast full", which measured slower than the normal full on this panel. **Ink strength** (4–8 pulses) replaces Contrast. Details and rules: `docs/DISPLAY.md`.
+
+**E-ink, classic drive.** Black and white only: grays (separators, secondary text, scroll track) are 2×2 ordered dot patterns and album art is Floyd-Steinberg dithered, so every refresh uses one of the panel's factory OTP waveforms (the experimental register-loaded 4-gray LUT was removed in 2.5.0, the register partial waveform of 2.5.1–2.6.2 in 2.6.3). Refreshes are blocking (0.3–2 s), so the decoder and USB stack are serviced from inside the refresh wait; the audio ring only holds ~186 ms. Partial refreshes leave the panel's analog boosters on (update control `0xFC`) and the boosters are switched off (`0x83`) 1.5 s after the last one, so a burst of menu steps doesn't pay the booster start-up each time. Held keys never queue more than one auto-repeat, and lists scroll a page at a time. Partial refreshes support **windowing**: the battery icon and progress bar update via *threshold ticks* — the widget redraws only when its fill edge crosses a 1-px column (~5.5 % of charge, ~2 s of a 4-min track), and only that widget's rows/columns are re-driven. **Refresh policy (2.6.3).** Now Playing gets a normal full refresh on entry, track change and every N partials (album art is where ghosting shows, and music is playing anyway). In menus with **Menu refresh: gentle** (default) a screen change is a partial followed by a *reinforcing pass* — RED RAM set to the inverse of the new image, so every pixel is driven once more towards its own colour — which removes most ghosting with no flash; after N partials (a reinforcing pass counts as two) menus get a *fast* full refresh, the OTP's hot-weather waveform selected by writing 100 °C to the temperature register (0x1A, then 0x91 / 0xC7), used only when the nPM1300 die is ≥ 15 °C (≥ 30 °C while charging). **Classic** = full refresh on every screen change (2.6.1). N is the user-facing "Anim speed" setting (8/30/120) — your chosen ghosting tolerance. "Contrast" biases VSH/VSL/VCOM around the OTP values (level 2 = factory). **Dark mode** (Settings) inverts all four levels at render time — free, no extra buffer.
 
 **Now-playing layout (200×200 is square — vertical space is precious).** The **artist** sits in the status bar; the right edge is an icon cluster: pause `||`, shuffle (crossed arrows), charging bolt, battery. No track counter — dropped as noise. Album art (**120×120**) is centred under the status bar. 2.6.5: one 3-px gap is used throughout. The progress bar (12 px tall) sits at the bottom of the panel with that gap below it, and runs from the left edge to the **track length** on the right. There is no elapsed-time counter: it changed on every redraw and ghosted. The **song title** sits the same gap above the bar and wraps onto a second line at small text size (which then meets the art at the same gap); medium and large text use one line. While the volume keys are in use, a **volume indicator** (speaker + level bar) replaces the status-bar title, and it disappears 3 s after the last key press. Menus show no transport strip; the status bar is identical everywhere. The battery icon keeps its 22×10 iPod-style footprint with a continuous 18-px fill; with **Settings → Battery %** on (fuel gauge, 2.6.0) the percentage is printed beside it; when charging, a lightning bolt appears beside the shell — beside, not inside, so it's visible over a full black fill — and is included in the icon's partial-refresh window. Screen renders live in `../renders/`; battery-life estimates in `../battery_life.txt`.
+
+**Menus (2.7.0).** Main menu: Last played, Playlists, Shuffle all, Music, Albums, Artists, Podcasts (when `/Podcasts` has episodes), Device settings. Lists wrap around at both ends (a held key stops there). **Highlight** picks the cursor: Invert, Bold (selected row bold and one size larger), Arrow, Bar or Frame. Device settings is one list with section headings (Display, Playback, Sleep timer, Controls, Power & USB, System). On Now Playing, both skip keys held ~0.35 s (or a long press of play — **Quick menu**) open the **quick menu** while the music plays: podcast speed, sleep timer (a moon and the minutes you set appear in the status bar; it does not count down), remove from playlist (confirmed with a long press of play), loop song, and the queue ("Up next" — choosing a song jumps to it). **Headphone detect**: with the jack empty a song loads but will not play.
 
 **Buttons.** EXTI is used only to wake; a 1 kHz SysTick integrator does 20 ms debounce, then short/long(700 ms)/double(300 ms, SW1 only)/repeat semantics: SW1 play-pause/select, long = resume last context, double = back (on the main menu: forward to Now Playing); SW2/SW3 next/prev + menu scroll with auto-repeat, SW1 double / SW3 long = back one level everywhere; SW4/SW5 volume (gain on the EQ screen). SW4+SW5 held 5 s = save settings and reboot (2.6.0: with SW1 also held it is the same plain reboot — USB DFU never worked on this board). While two or more keys are held nothing else happens (the recovery chords no longer start playback or change the volume), and the reboot chord only arms after vol− and vol+ have each been released once since power-up, so a stuck key can't cause a reset loop.
 
@@ -139,7 +155,7 @@ Full rationale (including the LVGL / 1-bpp / grayscale trade-offs) lives in `../
 
 **Album art: yes.** Embedded JPEG (ID3 APIC / FLAC PICTURE / MP4 covr) is decoded by picojpeg, box-filtered to 120×120 gray, Floyd-Steinberg dithered to black and white and centred on the Now Playing screen — looks surprisingly good on e-paper, costs ~6 KB flash. Covers of 960 px and up (most of them) are decoded in picojpeg's DC-only "reduce" mode, which is roughly 10× faster and still gives at least one sample per output pixel. PNG art is skipped (not worth an inflater). Toggle in Settings.
 
-**Settings & resume on SD, not flash.** `settings.txt` is human-editable, survives reflashes, and avoids internal-flash wear; changes are batched and written 5 s after the first unsaved change (and immediately before sleep, a reboot chord or USB storage hand-off). The card is re-read whenever it is mounted (boot, insert, after USB storage), so edits made on a computer are picked up. Resume state (playlist, index, position, shuffle on/off and seed) rides in the same file — SW1 long-press restores it ("playlist 2, shuffle" style); the shuffle seed is saved with it so the order survives sleep and reboot.
+**Settings & resume on SD — and, since 2.7.0, the device settings in flash too.** The last 8 KB page of the running bank holds a copy of the device settings (`app/flash_store.c`, 32 saves per erase, written only when a setting changes), loaded before the card is touched; volume and the resume point stay on the card. `settings.txt` is human-editable, survives reflashes, and wins over the flash copy when it loads; changes are batched and written 5 s after the first unsaved change (and immediately before sleep, a reboot chord or USB storage hand-off). The card is re-read whenever it is mounted (boot, insert, after USB storage), so edits made on a computer are picked up. Resume state (playlist, index, position, shuffle on/off and seed) rides in the same file — SW1 long-press restores it ("playlist 2, shuffle" style); the shuffle seed is saved with it so the order survives sleep and reboot.
 
 **Fonts.** DejaVu Sans Condensed rendered to 1-bpp (`tools/gen_font.py`): 11/14/18-bold px plus 17/21 px for **Settings → Text size** (Small = the 2.5 size, 6 list rows; Medium 5; Large 4), ASCII-only (~15 KB total): CJK would cost 200 KB–1 MB (`flash_budget.md` §6) — non-ASCII tag characters render as `?`.
 
@@ -149,6 +165,14 @@ Full rationale (including the LVGL / 1-bpp / grayscale trade-offs) lives in `../
 
 Software tasks from the V1 list are done (dependency fetch fixed, `ffconf.h` patched automatically, firmware builds cleanly with zero warnings in project code). What remains needs the real board:
 
+- **New (2.7.0), nothing of it has run on the board:**
+  - fast drive with audio playing — watch Device settings → About (faults, scan time) and `/crashlog.txt`; if it misbehaves, Display drive: classic is the 2.6.7 path;
+  - wake from sleep: screen back via an OTP partial from white, then one clean refresh;
+  - headphone gate at power-up with the jack empty (the codec only reports plug / unplug *events*; the first unplug event after enabling detection is what tells the firmware) — if playback is wrongly blocked, switch Headphone detect off;
+  - SD at 12 MHz and the DAT0-only fallback; FLAC at 24/192 on a 1-bit bus may underrun;
+  - flash settings page: change a setting, power-cycle without a card, check it stuck;
+  - podcast speed on real speech (0.8–2.0×), CPU headroom at 2.0× with AAC;
+  - the SW2 + SW3 chord (0.35 s) against accidental skips.
 - CS43131 undocumented pop-free helper registers (0x10010/0x80032/0x80046) are used exactly as in the datasheet examples; verify no pops on real hardware.
 - Verify the crystal actually fitted is the 8 pF cut and check startup with `XTAL_IBIAS` per DS Table 5-1; measure CLKOUT.
 - **New (V2):** DoP — confirm `DSD_PATH_CTL_2` (0x070004) = `DSD_SRC=ASP | DSD_EN | DSD_SPEED` switches the DAC into DoP (encoding follows the Linux cs43130 driver), and listen for clean DSD64. Then test DSD128 (22.58 MHz SAI slave clock).

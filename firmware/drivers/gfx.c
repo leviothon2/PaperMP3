@@ -1,14 +1,11 @@
 /**
  * @file    gfx.c
- * @brief   2-bpp (4-gray) software renderer over the e-ink planes.
+ * @brief   Software renderer over the e-ink framebuffer.
  *
- * Plane encoding (matches eink.h):
- *   level 0 white:      BW 0, GY 0
- *   level 1 light gray: BW 0, GY 1
- *   level 2 dark gray:  BW 1, GY 1
- *   level 3 black:      BW 1, GY 0
- * The BW plane alone is a sane B/W rendering (grays split at mid), which
- * is exactly what partial refreshes drive.
+ * 2.7.0: one 1-bpp plane in the SSD1681's own polarity (1 = white), so
+ * the InkBoy driver takes the buffer as it is. The four gfx colours stay:
+ * LIGHT and DARK are 25 % / 75 % ordered dot patterns, as since 2.5.0.
+ * The second ("gray") plane that 2.5.0 left empty is gone (5 KB of RAM).
  */
 #include "gfx.h"
 #include "eink.h"
@@ -21,13 +18,7 @@
 
 static bool s_invert;                        /* dark mode                  */
 
-static inline uint8_t *bw(void) { return eink_framebuffer(); }
-static inline uint8_t *gy(void) { return eink_framebuffer_gray(); }
-
-/* 2.5.0: B/W panel mode only - LIGHT/DARK are always dithered and the
- * gray plane stays empty. Kept as a constant so the 4-level paths
- * compile away.                                                          */
-static const bool s_gray = false;
+static inline uint8_t *bw(void) { return eink_framebuffer(); }   /* 1 = white */
 
 void gfx_set_invert(bool on) { s_invert = on; }
 bool gfx_invert(void)        { return s_invert; }
@@ -49,25 +40,23 @@ static inline gfx_color_t map(gfx_color_t c)
 void gfx_clear(gfx_color_t c)
 {
     gfx_color_t m = map(c);
-    if (!s_gray && (m == GFX_LIGHT || m == GFX_DARK)) {
-        memset(gy(), 0x00, EINK_FB_SIZE);
-        uint8_t odd_row  = (m == GFX_LIGHT) ? 0x55 : 0xAA;  /* x odd = 1  */
-        uint8_t even_row = (m == GFX_LIGHT) ? 0x00 : 0xFF;
+    if (m == GFX_LIGHT || m == GFX_DARK) {
+        /* ink at odd x on odd rows (LIGHT) or everywhere else (DARK)     */
+        uint8_t odd_row  = (m == GFX_LIGHT) ? 0xAA : 0x55;  /* 1 = white  */
+        uint8_t even_row = (m == GFX_LIGHT) ? 0xFF : 0x00;
         for (int y = 0; y < H; y++)
             memset(bw() + y * STRIDE, (y & 1) ? odd_row : even_row, STRIDE);
         return;
     }
-    memset(bw(), (m >= GFX_DARK)                  ? 0xFF : 0x00, EINK_FB_SIZE);
-    memset(gy(), (m == GFX_LIGHT || m == GFX_DARK)? 0xFF : 0x00, EINK_FB_SIZE);
+    memset(bw(), (m >= GFX_DARK) ? 0x00 : 0xFF, EINK_FB_SIZE);
 }
 
 static inline void px_raw(int x, int y, gfx_color_t m)
 {
-    if (!s_gray) m = bw_dither(x, y, m);
+    m = bw_dither(x, y, m);
     uint32_t o = (uint32_t)y * STRIDE + (uint32_t)(x >> 3);
     uint8_t  b = 0x80u >> (x & 7);
-    if (m >= GFX_DARK)                   bw()[o] |= b; else bw()[o] &= (uint8_t)~b;
-    if (m == GFX_LIGHT || m == GFX_DARK) gy()[o] |= b; else gy()[o] &= (uint8_t)~b;
+    if (m >= GFX_DARK) bw()[o] &= (uint8_t)~b; else bw()[o] |= b;
 }
 
 void gfx_pixel(int x, int y, gfx_color_t c)
@@ -81,9 +70,7 @@ gfx_color_t gfx_get_pixel(int x, int y)
     if ((unsigned)x >= W || (unsigned)y >= H) return GFX_WHITE;
     uint32_t o = (uint32_t)y * STRIDE + (uint32_t)(x >> 3);
     uint8_t  b = 0x80u >> (x & 7);
-    bool dark = bw()[o] & b, gray = gy()[o] & b;
-    gfx_color_t m = dark ? (gray ? GFX_DARK : GFX_BLACK)
-                         : (gray ? GFX_LIGHT : GFX_WHITE);
+    gfx_color_t m = (bw()[o] & b) ? GFX_WHITE : GFX_BLACK;
     return s_invert ? (gfx_color_t)(3 - m) : m;   /* undo mapping         */
 }
 
@@ -112,7 +99,7 @@ void gfx_fill_rect(int x, int y, int w, int h, gfx_color_t c)
 
 void gfx_invert_rect(int x, int y, int w, int h)
 {
-    /* Level -> 3-level (0<->3, 1<->2): flip the BW bit, keep GY.         */
+    /* black <-> white                                                    */
     for (int j = 0; j < h; j++)
         for (int i = 0; i < w; i++) {
             int px = x + i, py = y + j;
@@ -134,7 +121,7 @@ int gfx_text(const font_t *f, int x, int y, const char *s, gfx_color_t c)
 {
     /* 2.6.0: on the B/W panel a dot-dithered gray glyph loses a quarter of
      * its pixels and becomes unreadable; secondary text is drawn solid.  */
-    if (!s_gray && c == GFX_DARK) c = GFX_BLACK;
+    if (c == GFX_DARK) c = GFX_BLACK;
     int x0 = x;
     for (; *s; s++) {
         const font_glyph_t *g = glyph(f, *s);
@@ -206,14 +193,8 @@ void gfx_blit_gray_dither(int x, int y, int w, int h, const uint8_t *gray)
             if (v < 0) v = 0;
             if (v > 255) v = 255;
             int q, e;
-            if (s_gray) {
-                q = (v + 42) / 85;                  /* nearest of 0..3     */
-                if (q > 3) q = 3;
-                e = v - q * 85;
-            } else {
-                q = (v >= 128) ? 3 : 0;             /* B/W panel mode:     */
-                e = v - (q ? 255 : 0);              /* plain 1-bit F-S     */
-            }
+            q = (v >= 128) ? 3 : 0;                 /* plain 1-bit F-S     */
+            e = v - (q ? 255 : 0);
             gfx_pixel(x + i, y + j, lvl[q]);
             carry        = (int16_t)((e * 7) / 16); /* right               */
             next[i]     += (int16_t)((e * 3) / 16); /* down-left           */

@@ -9,8 +9,14 @@
  * screen white, drops the 3.3 V rail and puts the MCU into Stop 2.
  *
  * The decoder and USB stack are also serviced from inside e-ink refresh
- * waits (eink_set_idle_hook), so a 0.3-4 s panel refresh never starves
- * the audio ring.
+ * waits (eink_set_idle_hook), so a panel refresh never starves the audio
+ * ring.
+ *
+ * 2.7.0 boot order (from the display-test firmware): settings from
+ * internal flash first, so the SD bus settings, key timing and display
+ * drive apply before the card or the panel is touched; the USB input
+ * limit is set before the panel's boosters run for the first time; the
+ * boot screen is drawn with the factory waveform.
  */
 #include "stm32u5xx_hal.h"
 #include "board.h"
@@ -33,6 +39,7 @@
 #include "../../app/fuelgauge.h"
 #include "../../app/library.h"
 #include "../../app/fwupdate.h"
+#include "../../app/podcast.h"
 
 void SystemClock_Config(void);
 
@@ -91,6 +98,7 @@ int main(void)
     power_early_init();
     buttons_init();
     i2c_bus_init();
+    settings_boot();                /* defaults + flash copy (no SD yet)  */
 
     /* PMIC first: charging must work even if everything else fails.     */
     (void)npm1300_init(BATT_CHARGE_MA_DEFAULT, BATT_VTERM_MV);
@@ -98,8 +106,19 @@ int main(void)
      * and load steps (SD, codec, USB) must not dip it.                   */
     (void)npm1300_buck1_pwm(true);
     HAL_Delay(PWR_3V3_SETTLE_MS);   /* BUCK2 may just have been enabled   */
+    /* Display test rule: the VBUS input limit is raised from the PMIC's
+     * 100 mA start-up value before the panel boosts for the first time
+     * (on USB power without a battery the boosters would starve).        */
+    {
+        npm_vbus_t vbus = NPM_VBUS_NONE;
+        if (npm1300_vbus_read(&vbus) && vbus != NPM_VBUS_NONE) npm1300_apply_vbus_limit(vbus);
+    }
 
     eink_init();
+    /* This start follows a CPU fault, brownout, watchdog or Error_Handler
+     * reset (not a debugger / NRST reset): stay on the factory waveforms. */
+    bool after_fault = diag_abnormal() && diag_info()->kind != DIAG_RESET_PIN;
+    if (after_fault) eink_safe_classic(true);
     ui_splash();                    /* logo while the rest comes up       */
 
     /* Codec: starts XTAL and CLKOUT - required before any SAI use.      */
@@ -108,12 +127,13 @@ int main(void)
 
     /* SD + settings + resume state. settings_mount() also applies charge
      * rate, contrast and dark mode; without a card the defaults apply.  */
-    bool sd_ok = sdcard_init() && settings_mount();
+    bool sd_ok = settings_card_start() && settings_mount();
     if (!sd_ok) settings_apply();
 
     usb_app_init();                 /* VBUS is checked on the first lap   */
     player_init();
     ui_init(codec_ok, sd_ok);
+    if (after_fault) ui_toast("Restarted after a fault");
     eink_set_idle_hook(background_service);
 
     /* --- superloop ----------------------------------------------------- */
@@ -144,15 +164,19 @@ int main(void)
         diag_step(STEP_LOOP_POWER);
         player_power_poll();
         settings_poll();
+        podcast_poll();
         fuelgauge_poll();
         library_service();
+        power_panel_service();      /* panel fault -> rail cycle if free  */
 
         /* 6. Inactivity -> white screen, rail off, Stop 2 (returns on
          *    wake with the previous screen redrawn).                     */
+        if (player_take_sleep_request()) power_request_sleep();   /* sleep timer */
         power_poll();
 
-        /* Sleep until the next interrupt (SysTick at worst: 1 ms).       */
-        if (!player_busy())
+        /* Sleep until the next interrupt (SysTick at worst: 1 ms) - unless
+         * the decoder is hungry or the panel still has scans to deliver.  */
+        if (!player_busy() && !eink_settling())
             __WFI();
     }
 }

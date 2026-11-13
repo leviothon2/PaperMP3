@@ -1,529 +1,488 @@
 /**
  * @file    eink.c
- * @brief   SSD1681 (1.54" 200x200) driver - 4-wire SPI through TXB0106.
+ * @brief   The player's panel calls on top of the InkBoy driver fork.
  *
- * Electrical notes:
- *   - SPI1 @ <= 10 MHz, mode 0, MSB first, write-only (SDIO pin is MOSI).
- *   - V2: the TXB0106's OE is driven by PA3 (330k pull-down = disabled by
- *     default) and the panel runs from the switched +3.3 V rail. OE is
- *     raised only while the rail is up; before the rail drops the panel is
- *     put in deep sleep, OE lowered and the A-side pins driven low.
- *   - RES# is held low from reset (board pull) until eink_init() runs.
+ * One ssd1681 device, one owner (this file). Two drives share it and are
+ * never mixed inside a session (display test DESIGN.md §4 "two display
+ * paths, never at once"):
  *
- * Command set per SSD1681 datasheet / WeAct reference code.
+ *   fast     fast_display_full() once (InkBoy's vendor full refresh: reset,
+ *            register LUT + EOPT/gate/source/VCOM, both RAMs, 0xC7), then
+ *            fast_display_update() scans. The driver's own rules apply
+ *            unchanged: at most 2402 activations per power-on and a clean
+ *            refresh every 2400 scans; this file renews the session (close,
+ *            open, clean refresh) before either limit is reached.
+ *   classic  ssd1681_otp_full() / ssd1681_otp_partial(): the factory
+ *            waveforms, the player's refreshes up to 2.6.7.
  *
- * 2.5.0: black and white only. Grays are dithered by gfx.c; every
- * refresh runs one of the panel's factory (OTP) waveforms - full (mode 1)
- * or partial (mode 2). The experimental register-loaded 4-gray LUT is
- * gone.
- *
- * 2.5.1-2.6.0 tried a register-loaded partial waveform; it hung the
- * player in USB modes and was removed in 2.6.3 - only OTP waveforms are
- * used.
- *
- * 2.6.3 adds two gentler refreshes for menus (see eink.h):
- *   - eink_refresh_partial_clean(): a normal partial, then a second
- *     "reinforcing" partial with the RED (old) RAM set to the INVERSE of
- *     the new image. Every pixel then counts as changed, so each one is
- *     driven once more straight towards its own colour - black further
- *     black, white further white - which clears most of the ghost left by
- *     the previous screen without the black/white flash of a full
- *     refresh. Costs one extra partial (~0.3-0.5 s).
- *   - eink_refresh_full_fast(): a full refresh with the controller's
- *     temperature register forced to 100 C (0x1A), so it loads the OTP's
- *     hot-weather mode-1 waveform - shorter, with fewer black/white
- *     swings (the "fast refresh" of the Good Display / Waveshare demo code
- *     for this panel). The real temperature is re-read by the next
- *     update's "load temperature" step, so partials are unaffected. Under-
- *     drives a cold panel: the caller only uses it when it's warm.
- *
- * Partial refreshes keep the panel's analog supply (gate/source boosters)
- * on between updates - update control 0xFC instead of 0xFF - so a burst
- * of menu steps doesn't pay the booster start-up and shut-down on every
- * step (the "power up once" trick from InkBoy; 0xFC / 0x83 is the
- * sequence GxEPD2 uses on this SSD1681 panel). eink_service() switches
- * the supply off (0x83) once the panel has been idle for
- * EINK_ANALOG_IDLE_MS, and it is always switched off before deep sleep
- * or a rail power-down.
+ * Lessons taken over from the display-test firmware:
+ *   - a BUSY timeout or SPI error is a fault, not "fail soft": the device
+ *     is closed (deep sleep attempt, OE low, pins low) and re-opened from a
+ *     hardware reset a few seconds later; after two failed attempts the
+ *     +3.3 V rail is cycled by power.c when nothing else needs it;
+ *   - the boot screen is an OTP full refresh: wiring, level shifter, booster
+ *     and BUSY are proven by the factory path before a register LUT is
+ *     loaded;
+ *   - the audio pump and USB stack run from the driver's wait loops
+ *     (BUSY waits and millisecond delays), never from inside an SPI
+ *     transfer.
  */
 #include "eink.h"
 #include "board.h"
 #include "diag.h"
+#include "ssd1681_fast/ssd1681_fast.h"
+#include "ssd1681_fast/ssd1681_port.h"
+#include "inkboy/fast_display.h"
+#include "inkboy/drive_counters.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "stm32u5xx_hal.h"
 
 #include <string.h>
 
-/* ---- SSD1681 commands ------------------------------------------------ */
-#define CMD_DRIVER_OUTPUT       0x01
-#define CMD_GATE_VOLTAGE        0x03
-#define CMD_SOURCE_VOLTAGE      0x04
-#define CMD_DEEP_SLEEP          0x10
-#define CMD_DATA_ENTRY          0x11
-#define CMD_SW_RESET            0x12
-#define CMD_TEMP_SENSOR         0x18
-#define CMD_MASTER_ACTIVATE     0x20
-#define CMD_DISP_UPDATE_CTRL1   0x21
-#define CMD_DISP_UPDATE_CTRL2   0x22
-#define CMD_WRITE_RAM_BW        0x24
-#define CMD_WRITE_RAM_RED       0x26    /* holds "previous" image for partial */
-#define CMD_WRITE_TEMP          0x1A    /* temperature register (12-bit)    */
-#define CMD_WRITE_VCOM          0x2C
-#define CMD_WRITE_LUT           0x32
-#define CMD_BORDER_WAVEFORM     0x3C
-#define CMD_RAM_X_RANGE         0x44
-#define CMD_RAM_Y_RANGE         0x45
-#define CMD_RAM_X_ADDR          0x4E
-#define CMD_RAM_Y_ADDR          0x4F
+#define FB_BYTES  SSD1681_FRAME_BYTES
+_Static_assert(EINK_FB_SIZE == SSD1681_FRAME_BYTES, "framebuffer = one SSD1681 plane");
 
-#define STRIDE  (EINK_WIDTH / 8)
+/* Renew the session this many activations before the driver refuses. A
+ * screen change is at most 8 pulses + 1 HOLD scan (+ halo), so 24 leaves
+ * room for the burst that is running when the limit comes into view.    */
+#define SESSION_RESERVE      24u
+#define FAST_ANALOG_IDLE_MS  750u     /* InkBoy screen_service()          */
+#define OTP_ANALOG_IDLE_MS   1500u    /* player 2.6.x                     */
+#define FAULT_RETRY_MS       3000u
+#define FAULT_SLOW_RETRY_MS  30000u   /* after two failed attempts        */
+#define HALO_PULSES          2u       /* display test default             */
 
-static SPI_HandleTypeDef s_spi;
-static uint8_t s_fb[EINK_FB_SIZE];          /* BW plane: 1 = dark half     */
-static uint8_t s_gy[EINK_FB_SIZE];          /* GY plane: 1 = gray detail   */
-/* B/W image currently on the glass. The partial waveform diffs the new
- * frame against the controller's RED RAM, which must therefore hold what
- * is SHOWN - not s_fb, which the UI has already overwritten with the next
- * frame by the time a refresh runs. (v1 re-seeded RED from s_fb after a
- * panel wake / 4-gray full, so the first partial afterwards diffed the new
- * frame against itself and nothing changed on screen.)                   */
-static uint8_t s_shown[EINK_FB_SIZE];
-static uint8_t s_contrast = 2;
-static bool    s_asleep;
-static bool    s_powered;                   /* rail up + OE high + inited  */
-static bool    s_analog_on;                 /* boosters left on by 0xFC    */
-static uint32_t s_analog_t;                 /* end of the last partial     */
-#define EINK_ANALOG_IDLE_MS  1500u
+static const char *TAG = "eink";
 
-static void  (*s_idle_hook)(void);
-static bool    s_in_hook;
+static uint8_t s_fb[FB_BYTES] __attribute__((aligned(4)));     /* gfx target        */
+static uint8_t s_shown[FB_BYTES] __attribute__((aligned(4)));  /* classic: on glass */
 
-void eink_set_idle_hook(void (*hook)(void)) { s_idle_hook = hook; }
+static ssd1681_handle_t s_dev;
+static bool     s_rail_ok = true;     /* false between power_off/power_on  */
+static bool     s_fast_session;       /* fast_display owns s_dev           */
+static bool     s_otp_ready;          /* classic partials allowed          */
+static bool     s_session_due;        /* fast session to start in service  */
+static bool     s_analog;             /* boosters left on by a partial     */
+static uint32_t s_analog_t;
+static bool     s_idle_closed;        /* classic: closed by eink_sleep()   */
 
-/* ---- low-level ------------------------------------------------------- */
+static eink_drive_t s_drive = EINK_DRIVE_FAST;
+static bool     s_force_classic;      /* USB guard                         */
+static bool     s_safe_classic;       /* this boot follows a fault         */
+static uint8_t  s_ink = DITHER_PULSES_DEFAULT;
 
-static void cs(bool sel)  { HAL_GPIO_WritePin(EINK_CS_PORT, EINK_CS_PIN, sel ? GPIO_PIN_RESET : GPIO_PIN_SET); }
-static void dc(bool data) { HAL_GPIO_WritePin(EINK_DC_PORT, EINK_DC_PIN, data ? GPIO_PIN_SET : GPIO_PIN_RESET); }
+static bool     s_failed;
+static bool     s_rail_tried;         /* one rail cycle per fault episode  */
+static uint8_t  s_fail_tries;
+static uint32_t s_fail_t;
+static eink_stats_t s_stats;
 
-static void wr_cmd(uint8_t c)
+static void (*s_hook)(void);
+static bool   s_in_hook;
+
+/* ---- hooks ------------------------------------------------------------------ */
+
+static void hook_trampoline(void)
 {
-    cs(true); dc(false);
-    HAL_SPI_Transmit(&s_spi, &c, 1, 100);
-    cs(false);
-}
-
-static void wr_data(const uint8_t *d, uint16_t n)
-{
-    cs(true); dc(true);
-    HAL_SPI_Transmit(&s_spi, (uint8_t *)d, n, 1000);
-    cs(false);
-}
-
-static void wr_cmd1(uint8_t c, uint8_t d) { wr_cmd(c); wr_data(&d, 1); }
-
-bool eink_busy(void)
-{
-    return HAL_GPIO_ReadPin(EINK_BUSY_PORT, EINK_BUSY_PIN) == GPIO_PIN_SET;
-}
-
-static void wait_idle(uint32_t timeout_ms)
-{
-    uint32_t t0 = HAL_GetTick();
-    while (eink_busy()) {
-        if (HAL_GetTick() - t0 > timeout_ms) break;   /* fail soft: UI keeps working */
-        /* v2.3: a refresh takes 0.3-4 s, longer than the audio ring lasts
-         * (186 ms at 44.1 kHz). Keep the decoder and USB running here;
-         * nap in WFI between polls (SysTick wakes us every 1 ms).        */
-        if (s_idle_hook && !s_in_hook) {
-            uint32_t step = g_diag_step;
-            s_in_hook = true;
-            s_idle_hook();
-            s_in_hook = false;
-            g_diag_step = step;
-        }
-        /* v2.4.1: no WFI here. The refresh is the board's biggest load
-         * event; the CPU stays awake (no sleep/wake transitions, no flash
-         * wake-ups) until BUSY drops. Costs ~1-2 s of CPU time per full
-         * refresh, which is nothing next to the panel itself.           */
-    }
-}
-
-/* Window in byte columns [xb0..xb1] and rows [y0..y1], inclusive.        */
-static void set_window(uint8_t xb0, uint8_t xb1, uint8_t y0, uint8_t y1)
-{
-    wr_cmd1(CMD_DATA_ENTRY, 0x03);              /* X inc, Y inc            */
-    wr_cmd(CMD_RAM_X_RANGE);
-    uint8_t xr[2] = { xb0, xb1 };
-    wr_data(xr, 2);
-    wr_cmd(CMD_RAM_Y_RANGE);
-    uint8_t yr[4] = { y0, 0x00, y1, 0x00 };
-    wr_data(yr, 4);
-    wr_cmd1(CMD_RAM_X_ADDR, xb0);
-    wr_cmd(CMD_RAM_Y_ADDR);
-    uint8_t ya[2] = { y0, 0x00 };
-    wr_data(ya, 2);
-}
-
-static void set_window_full(void)
-{
-    set_window(0, STRIDE - 1, 0, EINK_HEIGHT - 1);
-}
-
-/* Push a rectangular region of a RAM plane.
- * SSD1681 expects 0 = black; our planes use 1 = dark, so invert.         */
-static void push_plane_x(uint8_t ram_cmd, const uint8_t *plane, uint8_t xr,
-                         uint8_t xb0, uint8_t xb1, uint8_t y0, uint8_t y1)
-{
-    set_window(xb0, xb1, y0, y1);
-    wr_cmd(ram_cmd);
-    cs(true); dc(true);
-    uint8_t buf[STRIDE];
-    for (int y = y0; y <= y1; y++) {
-        int n = xb1 - xb0 + 1;
-        const uint8_t *src = &plane[y * STRIDE + xb0];
-        for (int i = 0; i < n; i++) buf[i] = (uint8_t)(src[i] ^ xr);
-        HAL_SPI_Transmit(&s_spi, buf, (uint16_t)n, 1000);
-    }
-    cs(false);
-}
-
-static void push_plane(uint8_t ram_cmd, const uint8_t *plane,
-                       uint8_t xb0, uint8_t xb1, uint8_t y0, uint8_t y1)
-{
-    push_plane_x(ram_cmd, plane, 0xFF, xb0, xb1, y0, y1);
-}
-
-static void push_fb(uint8_t ram_cmd)
-{
-    push_plane(ram_cmd, s_fb, 0, STRIDE - 1, 0, EINK_HEIGHT - 1);
-}
-
-/* Run one update sequence and wait for BUSY to drop.                     */
-static void activate(uint8_t ctrl, uint32_t timeout_ms)
-{
-    wr_cmd1(CMD_DISP_UPDATE_CTRL2, ctrl);
-    wr_cmd(CMD_MASTER_ACTIVATE);
-    wait_idle(timeout_ms);
-}
-
-/* Boosters off (clock on, analog off, clock off) if a partial left them on. */
-static void analog_off(void)
-{
-    if (!s_analog_on) return;
-    activate(0x83, 200);
-    s_analog_on = false;
-}
-
-static void hw_reset(void)
-{
-    HAL_GPIO_WritePin(EINK_RES_PORT, EINK_RES_PIN, GPIO_PIN_RESET);
-    HAL_Delay(10);
-    HAL_GPIO_WritePin(EINK_RES_PORT, EINK_RES_PIN, GPIO_PIN_SET);
-    HAL_Delay(10);
-    wait_idle(100);
-    wr_cmd(CMD_SW_RESET);
-    wait_idle(100);
-}
-
-/* Contrast levels other than 2 override VSH1/VSL/VCOM (see below).     */
-static const struct { uint8_t vsh1, vsl, vcom; } k_contrast[5] = {
-    { 0x2B, 0x28, 0x50 },   /* 0: light, least ghosting  (VSH1 10V)       */
-    { 0x2F, 0x2D, 0x55 },   /* 1 */
-    { 0x00, 0x00, 0x00 },   /* 2: factory / table defaults                */
-    { 0x39, 0x32, 0x64 },   /* 3 */
-    { 0x41, 0x3A, 0x70 },   /* 4: darkest                (VSH1 15V)       */
-};
-
-static void apply_contrast(void)
-{
-    /* Level 2 keeps factory OTP drive voltages. Other levels nudge the
-     * source voltage / VCOM: darker blacks cost more ghosting and vice
-     * versa. Values verified against the SSD1681 datasheet ranges.       */
-    if (s_contrast == 2) return;
-    const uint8_t src[3] = { k_contrast[s_contrast].vsh1, 0x8E, k_contrast[s_contrast].vsl };
-    wr_cmd(CMD_SOURCE_VOLTAGE);
-    wr_data(src, 3);
-    wr_cmd1(CMD_WRITE_VCOM, k_contrast[s_contrast].vcom);
-}
-
-static void panel_init(void)
-{
+    if (!s_hook || s_in_hook) return;
     uint32_t step = g_diag_step;
-    diag_step(STEP_EINK_WAKE);
-    hw_reset();
-    s_analog_on = false;                        /* reset = boosters off    */
-
-    wr_cmd(CMD_DRIVER_OUTPUT);                 /* 200 gate lines (0xC7=199) */
-    const uint8_t drv[3] = { 0xC7, 0x00, 0x00 };
-    wr_data(drv, 3);
-
-    wr_cmd1(CMD_BORDER_WAVEFORM, 0x05);        /* border follows LUT1      */
-    wr_cmd1(CMD_TEMP_SENSOR, 0x80);            /* internal temp sensor     */
-    apply_contrast();
-    set_window_full();
-    wait_idle(100);
-    s_asleep = false;
+    s_in_hook = true;
+    s_hook();
+    s_in_hook = false;
     g_diag_step = step;
 }
 
-/* ---- public ----------------------------------------------------------- */
-
-/* MCU-side pin setup. active = SPI + control pins live, OE high.
- * inactive = everything driven low (OE low first), BUSY analog - the
- * TXB0106 B side is unpowered, so nothing may float or source current.  */
-static void pins(bool active)
+void eink_set_idle_hook(void (*hook)(void))
 {
-    GPIO_InitTypeDef g = { 0 };
-    __HAL_RCC_GPIOA_CLK_ENABLE();
+    s_hook = hook;
+    ssd1681_port_set_busy_hook(hook ? hook_trampoline : NULL);
+    port_set_idle_hook(hook ? hook_trampoline : NULL);
+}
 
-    if (!active) {
-        HAL_GPIO_WritePin(EINK_OE_PORT, EINK_OE_PIN, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(GPIOA, EINK_CS_PIN | EINK_DC_PIN | EINK_RES_PIN |
-                                 EINK_SCK_PIN | EINK_MOSI_PIN, GPIO_PIN_RESET);
-        g.Mode  = GPIO_MODE_OUTPUT_PP;
-        g.Speed = GPIO_SPEED_FREQ_LOW;
-        g.Pin   = EINK_CS_PIN | EINK_DC_PIN | EINK_RES_PIN |
-                  EINK_SCK_PIN | EINK_MOSI_PIN;
-        HAL_GPIO_Init(GPIOA, &g);
-        g.Mode = GPIO_MODE_ANALOG;
-        g.Pin  = EINK_BUSY_PIN;
-        HAL_GPIO_Init(EINK_BUSY_PORT, &g);
-        return;
+/* ---- device ----------------------------------------------------------------- */
+
+static bool want_fast(void)
+{
+    return s_drive == EINK_DRIVE_FAST && !s_force_classic && !s_safe_classic;
+}
+
+static void note_timing(bool full)
+{
+    s_stats.last_busy_ms = (uint32_t)(ssd1681_last_timing.busy_us / 1000);
+    if (full) s_stats.last_full_ms = s_stats.last_busy_ms;
+    s_stats.scans = ssd1681_update_count(s_dev);
+    s_stats.since_clean = ssd1681_since_clean(s_dev);
+}
+
+static void dev_close(void)
+{
+    fast_display_release();
+    if (s_dev) (void)ssd1681_destroy(s_dev);    /* deep sleep, OE low, pins low */
+    s_dev = NULL;
+    s_fast_session = s_otp_ready = s_analog = s_session_due = false;
+}
+
+static void fault(esp_err_t err, const char *what)
+{
+    ESP_LOGE(TAG, "PANEL_FAULT,%s,%s", what, esp_err_to_name(err));
+    dev_close();
+    s_failed = true;
+    s_fail_t = HAL_GetTick();
+    s_stats.faults++;
+}
+
+static bool dev_open(void)
+{
+    if (s_dev) return true;
+    if (!s_rail_ok || s_failed) return false;
+    uint32_t step = g_diag_step;
+    diag_step(STEP_EINK_WAKE);
+    esp_err_t err = ssd1681_create(&s_dev);
+    if (err == ESP_OK) err = ssd1681_power_on(s_dev);
+    g_diag_step = step;
+    if (err != ESP_OK) { fault(err, "open"); return false; }
+    s_idle_closed = false;
+    return true;
+}
+
+/* A session that is about to hit the driver's activation limit is closed;
+ * the caller then starts from a clean refresh on a fresh device.          */
+static bool near_limit(void)
+{
+    return s_dev && ssd1681_update_count(s_dev) + SESSION_RESERVE >= SSD1681_MAX_UPDATES;
+}
+
+static bool clean_margin_reached(void)
+{
+    return s_dev && ssd1681_update_count(s_dev) + 4u * SESSION_RESERVE >= SSD1681_MAX_UPDATES;
+}
+
+static void analog_off(void)
+{
+    if (!s_dev || !s_analog) return;
+    ssd1681_timing_t t;
+    esp_err_t err = ssd1681_analog_power(s_dev, false, &t);
+    s_analog = false;
+    if (err != ESP_OK) fault(err, "analog off");
+}
+
+/* ---- fast drive -------------------------------------------------------------- */
+
+static bool fast_begin(void)
+{
+    /* A clean refresh on a device that is close to the driver's activation
+     * limit (or was used a lot in the OTP profile) starts on a fresh one:
+     * the counters only reset with the device, and a clean refresh that
+     * leaves "clean due" standing would be asked for again at once.       */
+    if (s_dev && (clean_margin_reached() ||
+                  (!s_fast_session && ssd1681_update_count(s_dev) > 64u)))
+        dev_close();
+    if (!dev_open()) return false;
+    diag_step(STEP_EINK_FULL);
+    esp_err_t err = fast_display_set_dither_pulses(s_ink, s_ink);
+    diag_step(STEP_EINK_FULL_WAIT);
+    if (err == ESP_OK) err = fast_display_full(s_dev, s_fb, DISPLAY_DITHERED);
+    if (err != ESP_OK) { fault(err, "fast full"); return false; }
+    s_fast_session = true;
+    s_otp_ready = s_analog = s_session_due = false;
+    s_stats.sessions++;
+    note_timing(true);
+    return true;
+}
+
+static bool fast_scan(void)
+{
+    diag_step(STEP_EINK_PARTIAL);
+    esp_err_t err = fast_display_update(s_dev, s_fb);
+    if (err != ESP_OK) { fault(err, "fast scan"); return false; }
+    s_analog = true;
+    s_analog_t = HAL_GetTick();
+    /* What the burst is driving toward; it is on the glass once the burst
+     * has settled (the classic drive diffs against this after a switch).  */
+    memcpy(s_shown, s_fb, FB_BYTES);
+    note_timing(false);
+    return true;
+}
+
+/* Deliver what is left of a burst (before the device changes hands).      */
+static void fast_finish_burst(void)
+{
+    unsigned guard = 0;
+    while (s_fast_session && s_dev && fast_display_pending(s_dev) && guard++ < 64u)
+        if (!fast_scan()) break;
+}
+
+/* ---- classic (OTP) drive ------------------------------------------------------ */
+
+static bool otp_full(void)
+{
+    if (near_limit()) dev_close();
+    if (!dev_open()) return false;
+    fast_display_release();
+    s_fast_session = false;
+    diag_step(STEP_EINK_FULL);
+    ssd1681_timing_t t;
+    diag_step(STEP_EINK_FULL_WAIT);
+    esp_err_t err = ssd1681_otp_full(s_dev, s_fb, FB_BYTES, false, &t);
+    if (err != ESP_OK) { fault(err, "otp full"); return false; }
+    memcpy(s_shown, s_fb, FB_BYTES);
+    s_otp_ready = true;
+    s_analog = false;
+    note_timing(true);
+    return true;
+}
+
+/* One OTP partial of `frame` against `prev`.                              */
+static bool otp_partial_once(const uint8_t *prev)
+{
+    diag_step(STEP_EINK_PARTIAL);
+    ssd1681_timing_t t;
+    diag_step(STEP_EINK_PART_WAIT);
+    esp_err_t err = ssd1681_otp_partial(s_dev, s_fb, prev, FB_BYTES, &t);
+    if (err != ESP_OK) { fault(err, "otp partial"); return false; }
+    s_analog = true;
+    s_analog_t = HAL_GetTick();
+    note_timing(false);
+    return true;
+}
+
+static bool otp_partial(bool reinforce)
+{
+    /* Leaving a fast session: let the glass reach the frame first, so the
+     * diff below starts from a settled image.                             */
+    if (s_fast_session) fast_finish_burst();
+    if (s_dev && (s_fast_session || near_limit())) dev_close();
+    bool reopened = !s_dev;
+    if (!dev_open()) return false;
+    if (reopened) {
+        /* Deep sleep / session change: s_shown is still what the glass
+         * shows. Tell the driver so; no flash needed.                     */
+        if (ssd1681_otp_assume_shown(s_dev) != ESP_OK) return otp_full();
+        s_otp_ready = true;
     }
-
-    /* Control pins: CS idle high, RES held low until panel_init().        */
-    HAL_GPIO_WritePin(EINK_CS_PORT, EINK_CS_PIN, GPIO_PIN_SET);
-    HAL_GPIO_WritePin(EINK_RES_PORT, EINK_RES_PIN, GPIO_PIN_RESET);
-    g.Mode  = GPIO_MODE_OUTPUT_PP;
-    g.Speed = GPIO_SPEED_FREQ_LOW;
-    g.Pin   = EINK_CS_PIN | EINK_DC_PIN | EINK_RES_PIN | EINK_OE_PIN;
-    HAL_GPIO_Init(GPIOA, &g);
-
-    g.Mode = GPIO_MODE_INPUT;                   /* BUSY: polled            */
-    g.Pull = GPIO_NOPULL;
-    g.Pin  = EINK_BUSY_PIN;
-    HAL_GPIO_Init(EINK_BUSY_PORT, &g);
-
-    /* SPI pins */
-    g.Mode = GPIO_MODE_AF_PP;
-    g.Pull = GPIO_NOPULL;
-    g.Speed = GPIO_SPEED_FREQ_HIGH;
-    g.Alternate = EINK_SPI_AF;
-    g.Pin = EINK_SCK_PIN | EINK_MOSI_PIN;
-    HAL_GPIO_Init(GPIOA, &g);
-
-    /* Level shifter on last: all A-side inputs are now defined.          */
-    HAL_GPIO_WritePin(EINK_OE_PORT, EINK_OE_PIN, GPIO_PIN_SET);
+    if (!s_otp_ready) return otp_full();
+    if (!otp_partial_once(s_shown)) return false;
+    if (reinforce) {
+        /* 2.6.3 reinforcing pass: "previous" = inverse of the new image, so
+         * every pixel counts as changed and is driven once more toward its
+         * own colour - no flash.                                           */
+        for (unsigned i = 0; i < FB_BYTES; i++) s_shown[i] = (uint8_t)~s_fb[i];
+        if (!otp_partial_once(s_shown)) return false;
+    }
+    memcpy(s_shown, s_fb, FB_BYTES);
+    return true;
 }
 
-void eink_init(void)
-{
-    __HAL_RCC_SPI1_CLK_ENABLE();
-    pins(true);
+/* ---- public: refreshes ------------------------------------------------------- */
 
-    /* SPI1 kernel clock = 160 MHz PCLK2; /16 = 10 MHz, inside SSD1681 spec */
-    s_spi.Instance               = EINK_SPI;
-    s_spi.Init.Mode              = SPI_MODE_MASTER;
-    s_spi.Init.Direction         = SPI_DIRECTION_2LINES_TXONLY;
-    s_spi.Init.DataSize          = SPI_DATASIZE_8BIT;
-    s_spi.Init.CLKPolarity       = SPI_POLARITY_LOW;
-    s_spi.Init.CLKPhase          = SPI_PHASE_1EDGE;
-    s_spi.Init.NSS               = SPI_NSS_SOFT;
-    s_spi.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_16;
-    s_spi.Init.FirstBit          = SPI_FIRSTBIT_MSB;
-    s_spi.Init.NSSPMode          = SPI_NSS_PULSE_DISABLE;
-    HAL_SPI_Init(&s_spi);
-
-    memset(s_fb, 0x00, sizeof s_fb);            /* start all white (fb 0)  */
-    memset(s_gy, 0x00, sizeof s_gy);
-    panel_init();
-    s_powered = true;
-}
-
-uint8_t *eink_framebuffer(void)      { return s_fb; }
-uint8_t *eink_framebuffer_gray(void) { return s_gy; }
+uint8_t *eink_framebuffer(void) { return s_fb; }
 
 void eink_refresh_full(void)
 {
-    if (!s_powered) return;
-    diag_step(STEP_EINK_FULL);
-    if (s_asleep) eink_wake();
-    wr_cmd1(CMD_BORDER_WAVEFORM, 0x05);         /* border follows LUT1     */
-    push_fb(CMD_WRITE_RAM_BW);
-    push_fb(CMD_WRITE_RAM_RED);                 /* seed "old" image too    */
-    diag_step(STEP_EINK_FULL_WAIT);
-    activate(0xF7, 4000);                       /* full, OTP LUT; ends with
-                                                   the boosters off        */
-    s_analog_on = false;
-    memcpy(s_shown, s_fb, sizeof s_shown);
+    if (!s_rail_ok || s_failed) return;
+    s_session_due = false;
+    if (want_fast()) {
+        /* InkBoy's vendor full is the clean refresh; fast_begin() moves to
+         * a fresh device when the activation limit is in view.            */
+        if (fast_begin()) memcpy(s_shown, s_fb, FB_BYTES);
+    } else {
+        (void)otp_full();
+    }
 }
 
-/* Fast full (see the header). 0x91 = clock on, load the mode-1 LUT for
- * the temperature register's value, clock off; 0xC7 = clock + analog on,
- * display mode 1, analog + clock off (no temperature / LUT reload).
- * Sequence per the Good Display GDEY0154D67 fast-refresh demo.          */
-#define EINK_FAST_TEMP_C  100u
-void eink_refresh_full_fast(void)
+void eink_refresh_full_fast(void) { eink_refresh_full(); }
+
+void eink_boot_screen(void)
 {
-    if (!s_powered) return;
-    diag_step(STEP_EINK_FULL);
-    if (s_asleep) eink_wake();
-    analog_off();                               /* 0x91 stops the clock    */
-    wr_cmd1(CMD_BORDER_WAVEFORM, 0x05);
-    push_fb(CMD_WRITE_RAM_BW);
-    push_fb(CMD_WRITE_RAM_RED);
-    const uint8_t t[2] = { EINK_FAST_TEMP_C, 0x00 };   /* A[11:4] = deg C */
-    wr_cmd(CMD_WRITE_TEMP);
-    wr_data(t, 2);
-    activate(0x91, 200);
-    diag_step(STEP_EINK_FULL_WAIT);
-    activate(0xC7, 4000);
-    s_analog_on = false;
-    memcpy(s_shown, s_fb, sizeof s_shown);
+    if (!s_rail_ok || s_failed) return;
+    (void)otp_full();
 }
 
-/* Hardware reset + init, then load BOTH controller RAMs with the image
- * that is on the glass. A HW reset wipes them, and the SSD1681 partial
- * waveform runs over the whole panel (the RAM window only limits writes),
- * so every pixel outside a windowed update must already match.           */
-static void reinit_with_shown(void)
+static void partial(bool reinforce)
 {
-    panel_init();
-    push_plane(CMD_WRITE_RAM_RED, s_shown, 0, STRIDE - 1, 0, EINK_HEIGHT - 1);
-    push_plane(CMD_WRITE_RAM_BW,  s_shown, 0, STRIDE - 1, 0, EINK_HEIGHT - 1);
+    if (!s_rail_ok || s_failed) return;
+    if (!want_fast()) { (void)otp_partial(reinforce); return; }
+
+    if (s_fast_session && !near_limit()) {
+        (void)fast_scan();
+        return;
+    }
+    if (s_fast_session) {                       /* limit in view: renew     */
+        eink_refresh_full();
+        return;
+    }
+    /* No fast session yet (boot, wake, back from classic). If the glass
+     * image is known, show the new frame at once with an OTP partial and
+     * start the session from the main loop; otherwise start it now.       */
+    bool known = s_otp_ready || s_idle_closed;
+    if (known && otp_partial(false)) { s_session_due = true; return; }
+    if (!s_failed && fast_begin()) memcpy(s_shown, s_fb, FB_BYTES);
 }
 
-static void partial_common_pre(void)
-{
-    diag_step(STEP_EINK_PARTIAL);
-    if (s_asleep) eink_wake();
-    wr_cmd1(CMD_BORDER_WAVEFORM, 0x80);         /* freeze border           */
-}
-
-/* Partial (mode 2, OTP LUT) that leaves the boosters running: 0xFC =
- * clock + analog on, load temperature + mode-2 LUT, display.             */
-static void partial_activate(void)
-{
-    diag_step(STEP_EINK_PART_WAIT);
-    activate(0xFC, 2000);
-    s_analog_on = true;
-    s_analog_t  = HAL_GetTick();
-}
-
-void eink_refresh_partial(void)
-{
-    if (!s_powered) return;
-    partial_common_pre();
-    push_fb(CMD_WRITE_RAM_BW);
-    partial_activate();
-    /* Copy the new image into the RED plane so the controller diffs
-     * against it on the next partial. */
-    push_fb(CMD_WRITE_RAM_RED);
-    memcpy(s_shown, s_fb, sizeof s_shown);
-}
-
-void eink_refresh_partial_clean(void)
-{
-    if (!s_powered) return;
-    eink_refresh_partial();
-    /* Reinforcing pass: BW RAM still holds the new image; RED = its
-     * inverse (push_plane XORs with 0xFF to reach SSD1681 polarity, so
-     * the raw frame buffer IS the inverse), then RED = new again.        */
-    diag_step(STEP_EINK_PARTIAL);
-    push_plane_x(CMD_WRITE_RAM_RED, s_fb, 0x00, 0, STRIDE - 1, 0, EINK_HEIGHT - 1);
-    partial_activate();
-    push_fb(CMD_WRITE_RAM_RED);
-}
+void eink_refresh_partial(void)       { partial(false); }
+void eink_refresh_partial_clean(void) { partial(true); }
 
 void eink_refresh_partial_area(int x, int y, int w, int h)
 {
-    if (!s_powered || w <= 0 || h <= 0) return;
-    /* Clamp + round x out to byte columns (SSD1681 X window is 8-px).    */
-    int x1 = x + w - 1, y1 = y + h - 1;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
-    if (x1 >= (int)EINK_WIDTH)  x1 = (int)EINK_WIDTH - 1;
-    if (y1 >= (int)EINK_HEIGHT) y1 = (int)EINK_HEIGHT - 1;
-    uint8_t xb0 = (uint8_t)(x >> 3), xb1 = (uint8_t)(x1 >> 3);
-
-    partial_common_pre();
-    push_plane(CMD_WRITE_RAM_BW, s_fb, xb0, xb1,
-               (uint8_t)y, (uint8_t)y1);
-    partial_activate();
-    push_plane(CMD_WRITE_RAM_RED, s_fb, xb0, xb1,
-               (uint8_t)y, (uint8_t)y1);
-    for (int r = y; r <= y1; r++)
-        memcpy(&s_shown[r * STRIDE + xb0], &s_fb[r * STRIDE + xb0],
-               (size_t)(xb1 - xb0 + 1));
+    (void)x; (void)y; (void)w; (void)h;
+    partial(false);
 }
 
-void eink_service(void)
+bool eink_settling(void)
 {
-    if (s_powered && !s_asleep && s_analog_on &&
-        HAL_GetTick() - s_analog_t >= EINK_ANALOG_IDLE_MS)
+    return s_session_due || (s_fast_session && fast_display_pending(s_dev) != 0);
+}
+
+void eink_settle(void)
+{
+    unsigned guard = 0;
+    while (eink_settling() && !s_failed && guard++ < 64u) (void)eink_service();
+}
+
+bool eink_clean_due(void)
+{
+    return s_fast_session && clean_margin_reached();
+}
+
+/* ---- public: service ----------------------------------------------------------- */
+
+bool eink_service(void)
+{
+    uint32_t now = HAL_GetTick();
+
+    if (s_failed) {
+        /* Re-open from a hardware reset and draw with the factory waveform:
+         * the known-good path decides whether the panel is back.           */
+        uint32_t wait = s_fail_tries < 2u ? FAULT_RETRY_MS : FAULT_SLOW_RETRY_MS;
+        if (s_rail_ok && now - s_fail_t >= wait) {
+            if (s_fail_tries < 255u) s_fail_tries++;
+            s_failed = false;                   /* otp_full() sets it again   */
+            if (otp_full()) {
+                ESP_LOGW(TAG, "PANEL_RECOVERED,try,%u", s_fail_tries);
+                s_fail_tries = 0;
+                s_rail_tried = false;
+                if (want_fast()) s_session_due = true;
+            }
+        }
+        return false;
+    }
+    if (!s_dev) return false;
+
+    if (s_session_due) {
+        if (want_fast()) {
+            if (fast_begin()) memcpy(s_shown, s_fb, FB_BYTES);
+        } else {
+            s_session_due = false;
+        }
+        return eink_settling();
+    }
+    if (s_fast_session) {
+        if (fast_display_pending(s_dev)) {
+            if (near_limit()) eink_refresh_full();
+            else (void)fast_scan();
+            return eink_settling();
+        }
+        if (s_analog && now - s_analog_t >= FAST_ANALOG_IDLE_MS) analog_off();
+    } else if (s_analog && now - s_analog_t >= OTP_ANALOG_IDLE_MS) {
         analog_off();
+    }
+    return false;
+}
+
+/* ---- public: power --------------------------------------------------------------- */
+
+void eink_init(void)
+{
+    port_timer_init();                          /* 1 MHz clock for the driver */
+    memset(s_fb, 0xFF, sizeof s_fb);            /* white                      */
+    memset(s_shown, 0xFF, sizeof s_shown);
+    s_rail_ok = true;
+    (void)dev_open();
 }
 
 void eink_sleep(void)
 {
-    if (s_asleep || !s_powered) return;
-    analog_off();
-    wr_cmd1(CMD_DEEP_SLEEP, 0x01);              /* retain RAM              */
-    s_asleep = true;
+    /* Fast drive: the session (register LUT, RAM planes) lives in the
+     * controller; closing it would cost a flashing refresh to get back.
+     * The boosters are already off (eink_service); the controller idles
+     * at a few tens of uA, which is nothing next to the awake MCU.         */
+    if (!s_dev || s_fast_session || s_session_due || s_failed) return;
+    dev_close();
+    s_idle_closed = true;
 }
 
-void eink_wake(void)
-{
-    if (!s_asleep || !s_powered) return;
-    reinit_with_shown();                        /* deep sleep needs full re-init */
-}
+void eink_wake(void) { /* lazy: the next refresh re-opens the device */ }
 
-bool eink_is_asleep(void) { return s_asleep; }
-
-/* Fill a whole RAM plane with "white" (0xFF in SSD1681 polarity).       */
-static void fill_ram_white(uint8_t ram_cmd)
-{
-    set_window_full();
-    wr_cmd(ram_cmd);
-    cs(true); dc(true);
-    uint8_t row[STRIDE];
-    memset(row, 0xFF, sizeof row);
-    for (int y = 0; y < (int)EINK_HEIGHT; y++)
-        HAL_SPI_Transmit(&s_spi, row, STRIDE, 100);
-    cs(false);
-}
+bool eink_is_asleep(void) { return !s_dev; }
 
 void eink_power_off(void)
 {
-    if (!s_powered) return;
-    if (!s_asleep) {
-        analog_off();
-        wr_cmd1(CMD_DEEP_SLEEP, 0x01);
-    }
-    HAL_SPI_DeInit(&s_spi);
-    __HAL_RCC_SPI1_CLK_DISABLE();
-    pins(false);
-    s_asleep  = true;
-    s_powered = false;
+    if (s_dev) eink_settle();
+    dev_close();
+    (void)ssd1681_port_power(false);            /* OE low, A side low        */
+    s_rail_ok = false;
+    s_idle_closed = false;
 }
 
 void eink_power_on(void)
 {
-    if (s_powered) return;
-    __HAL_RCC_SPI1_CLK_ENABLE();
-    pins(true);
-    HAL_SPI_Init(&s_spi);
-    panel_init();                   /* HW reset wipes the controller RAM   */
-    /* The glass is white (power.c refreshed it white before sleeping):
-     * tell the controller so - "previous" = white, and "current" = white
-     * until the UI pushes the new frame and runs a partial refresh.       */
-    fill_ram_white(CMD_WRITE_RAM_RED);
-    fill_ram_white(CMD_WRITE_RAM_BW);
-    memset(s_shown, 0x00, sizeof s_shown);      /* 0 = white in fb terms   */
-    s_powered = true;
+    if (s_rail_ok && s_dev) return;
+    s_rail_ok = true;
+    /* The player turned the glass white before it slept.                   */
+    memset(s_shown, 0xFF, sizeof s_shown);
+    s_idle_closed = true;                       /* "image known": see partial() */
+    if (s_failed) {                             /* retry at the next service */
+        s_fail_tries = 0;
+        s_fail_t = HAL_GetTick() - FAULT_RETRY_MS;
+    }
 }
 
-void eink_set_contrast(uint8_t level)
+/* ---- public: configuration ---------------------------------------------------------- */
+
+void eink_set_drive(eink_drive_t drive)
 {
-    s_contrast = (level > 4) ? 4 : level;
-    if (!s_asleep) apply_contrast();
+    if (drive >= EINK_DRIVE_COUNT) drive = EINK_DRIVE_FAST;
+    s_drive = drive;
 }
+
+eink_drive_t eink_drive(void) { return s_drive; }
+bool eink_fast_active(void)   { return want_fast(); }
+
+void eink_force_classic(bool on) { s_force_classic = on; }
+void eink_safe_classic(bool on)  { s_safe_classic = on; }
+bool eink_safe_classic_on(void)  { return s_safe_classic; }
+
+void eink_set_ink(uint8_t pulses)
+{
+    if (pulses < 4u) pulses = 4u;
+    if (pulses > DITHER_PULSES_MAX) pulses = DITHER_PULSES_MAX;
+    s_ink = pulses;
+    /* Applies to pixels that change from now on; no clean refresh needed. */
+    (void)fast_display_set_dither_pulses(s_ink, s_ink);
+}
+
+void eink_set_halo(uint8_t radius)
+{
+    drive_counters_set_halo(radius > 2u ? 2u : radius, radius ? HALO_PULSES : 0u);
+}
+
+void eink_set_spi_fast(bool on) { ssd1681_port_allow_fast(on); }
+
+/* ---- public: health ------------------------------------------------------------------- */
+
+bool eink_failed(void) { return s_failed; }
+
+bool eink_wants_rail_cycle(void) { return s_failed && s_fail_tries >= 2u && !s_rail_tried; }
+
+void eink_rail_cycled(void)
+{
+    /* Once per fault: if the panel is still silent after a power-on reset,
+     * it is retried every 30 s without taking the SD card down again.     */
+    s_rail_tried = true;
+    s_fail_tries = 0;
+    s_fail_t = HAL_GetTick() - FAULT_RETRY_MS;  /* retry on the next service */
+}
+
+const eink_stats_t *eink_stats(void) { return &s_stats; }

@@ -95,6 +95,29 @@
 #define INT1_PLL_READY        (1u << 2)
 #define INT1_HPDETECT_PLUG    (1u << 6)
 #define INT1_HPDETECT_UNPLUG  (1u << 5)
+#define INT1_HP_FLAGS         (INT1_HPDETECT_PLUG | INT1_HPDETECT_UNPLUG)
+
+/* R_HP_STATUS (0xD0001): debounced level of the detect pin (DS 7.5.12).
+ * The datasheet's wording leaves the polarity open, so it is only used
+ * after a plug/unplug event flag (unambiguous) has agreed with it once;
+ * if it ever disagrees it is ignored for good and the flags alone count. */
+#define HPST_PLUG_DBC         (1u << 6)
+#define HPST_UNPLUG_DBC       (1u << 5)
+
+/* R_HP_DETECT (0xD0000), DS 7.5.11. The detect pin falls when a plug goes
+ * in and rises when it comes out, so:
+ *   RISE_DBC (bits 4:3) = UNPLUG debounce -> 00 = 0 ms
+ *   FALL_DBC (bits 2:1) = PLUG debounce   -> 10 = 500 ms
+ * (2.7.0's comment had these the other way round; the value 0xC4 itself
+ * is the datasheet's and is unchanged.)                                  */
+#define HPDET_CTRL_ON         (3u << 6)
+#define HPDET_INV             (1u << 5)
+#define HPDET_RISE_0MS        (0u << 3)
+#define HPDET_FALL_500MS      (2u << 1)
+#define HPDET_CFG             (HPDET_RISE_0MS | HPDET_FALL_500MS | \
+                               (BOARD_HPDETECT_INVERT ? HPDET_INV : 0u))
+#define HP_SETTLE_MS          600u     /* > 500 ms plug debounce          */
+#define HP_POLL_MS            500u     /* HP_STATUS backstop poll period  */
 
 /* R_SYS_CLK_CTL values: MCLK_INT=1 (22.5792 MHz family) | MCLK_SRC_SEL   */
 #define SYSCLK_XTAL           0x04u    /* SRC = crystal                    */
@@ -104,6 +127,11 @@ static uint8_t s_pdn_shadow = 0xFE;    /* reset default: everything down  */
 static bool    s_hp_present = true;    /* assume present until told else  */
 static uint8_t s_vol_code   = 0x14;    /* -10 dB power-on default         */
 static uint8_t s_mask1_awake = 0x9F;   /* INT_MASK1 with plug+unplug open */
+static bool    s_hp_ready;             /* detect configured (init done)   */
+static cs_hp_event_t s_hp_pending = CS_HP_EVENT_NONE; /* not yet reported */
+static uint32_t s_hp_poll_t;           /* last HP_STATUS poll (HAL tick)  */
+static bool    s_hpst_ok;              /* HP_STATUS polarity confirmed    */
+static bool    s_hpst_bad;             /* ... or contradicted: never used */
 
 /* ---- raw I2C ----------------------------------------------------------- */
 
@@ -131,6 +159,54 @@ static bool wr_pdn(uint8_t val)
     return cs43131_wr(R_PWR_DOWN, val);
 }
 
+/* ---- headphone state ------------------------------------------------------
+ * 2.7.1: the state comes from HP_STATUS (the debounced pin level), not from
+ * the sticky plug/unplug flags alone. Whoever reads INT_STATUS1 passes the
+ * value here, so a flag consumed by a clock-start poll or by sleep/wake is
+ * never lost, and a missed INT edge is caught by the next poll.          */
+static cs_hp_event_t hp_update(uint8_t st1)
+{
+    bool now = s_hp_present;
+    uint8_t hs = 0;
+    uint8_t fl = (uint8_t)(st1 & INT1_HP_FLAGS);
+    bool hs_rd = cs43131_rd(R_HP_STATUS, &hs);
+    uint8_t lv = (uint8_t)(hs & (HPST_PLUG_DBC | HPST_UNPLUG_DBC));
+    bool lv_ok = hs_rd && (lv == HPST_PLUG_DBC || lv == HPST_UNPLUG_DBC);
+
+    /* Learn HP_STATUS polarity from a single, unambiguous event flag.   */
+    if (lv_ok && !s_hpst_bad &&
+        (fl == INT1_HPDETECT_PLUG || fl == INT1_HPDETECT_UNPLUG)) {
+        bool agree = (fl == INT1_HPDETECT_PLUG) == (lv == HPST_PLUG_DBC);
+        s_hpst_ok  = agree;
+        s_hpst_bad = !agree;
+    }
+
+    /* Both flags latched (e.g. unplug masked during sleep, then a plug
+     * raised INT): the plug that fired the interrupt is the newest.     */
+    if (fl) now = (fl & INT1_HPDETECT_PLUG) != 0;
+    if (s_hpst_ok && lv_ok) now = (lv == HPST_PLUG_DBC);   /* pin level wins */
+
+    cs_hp_event_t ev = CS_HP_EVENT_NONE;
+    if (now != s_hp_present) ev = now ? CS_HP_EVENT_PLUG : CS_HP_EVENT_UNPLUG;
+    else if (now && (fl & INT1_HPDETECT_PLUG)) ev = CS_HP_EVENT_PLUG; /* out+in */
+    s_hp_present = now;
+    if (ev != CS_HP_EVENT_NONE) s_hp_pending = ev;
+    return ev;
+}
+
+/* For INT_STATUS1 reads made for other reasons (XTAL/PLL ready polls).   */
+static inline void hp_note(uint8_t st1)
+{
+    if (s_hp_ready && (st1 & INT1_HP_FLAGS)) (void)hp_update(st1);
+}
+
+static cs_hp_event_t hp_take(void)
+{
+    cs_hp_event_t ev = s_hp_pending;
+    s_hp_pending = CS_HP_EVENT_NONE;
+    return ev;
+}
+
 /* Write-and-remember-failure for the multi-register start sequences.    */
 static bool s_seq_ok;
 static void sw(uint32_t reg, uint8_t val) { if (!cs43131_wr(reg, val)) s_seq_ok = false; }
@@ -144,7 +220,7 @@ static bool xtal_clkout_start(void)
     uint8_t st = 0;
     /* Crystal bias for the SX3B/ABM10W 22.5792 MHz part (Table 5-1).     */
     if (!cs43131_wr(R_XTAL_SET, 0x04)) return false;      /* 12.5 uA bias */
-    (void)cs43131_rd(R_INT_STATUS1, &st);                 /* clear sticky */
+    if (cs43131_rd(R_INT_STATUS1, &st)) hp_note(st);      /* clear sticky */
     wr_pdn((uint8_t)(s_pdn_shadow & (uint8_t)~PDN_XTAL)); /* XTAL on      */
 
     /* Wait for XTAL_READY (DS max startup 6.5 ms).                       */
@@ -152,11 +228,11 @@ static bool xtal_clkout_start(void)
     s_xtal_ok = false;
     do {
         if (!cs43131_rd(R_INT_STATUS1, &st)) return false;
+        hp_note(st);
         if (st & INT1_XTAL_READY) break;
     } while (HAL_GetTick() - t0 < 20);
+    hp_note(st);
     if (!(st & INT1_XTAL_READY)) return false;  /* no AUDIOCLK for the SAI */
-    if (st & (INT1_HPDETECT_PLUG | INT1_HPDETECT_UNPLUG))
-        s_hp_present = (st & INT1_HPDETECT_PLUG) != 0;
 
     /* MCLK <- crystal, 22.5792 MHz family.                                */
     if (!cs43131_wr(R_SYS_CLK_CTL, SYSCLK_XTAL)) return false;
@@ -184,8 +260,13 @@ bool cs43131_init(void)
     HAL_GPIO_WritePin(CODEC_RST_PORT, CODEC_RST_PIN, GPIO_PIN_RESET);
     HAL_GPIO_Init(CODEC_RST_PORT, &g);
 
-    g.Mode = GPIO_MODE_IT_FALLING;         /* INT# is active low, ext. PU */
-    g.Pull = GPIO_NOPULL;
+    /* INT# is open drain, active low. V2 has no external pull-up on the
+     * net (2.7.0 assumed one), so after the first event the line was left
+     * floating low and no further falling edge ever arrived: the boot
+     * state stuck. 2.7.1 uses the STM32's internal pull-up (~40 k to
+     * 1.8 V; draws ~45 uA only while the codec holds INT low).          */
+    g.Mode = GPIO_MODE_IT_FALLING;
+    g.Pull = GPIO_PULLUP;
     g.Pin  = CODEC_INT_PIN;
     HAL_GPIO_Init(CODEC_INT_PORT, &g);
     HAL_NVIC_SetPriority(CODEC_INT_EXTI_IRQn, 9, 0);
@@ -210,15 +291,33 @@ bool cs43131_init(void)
     /* Class-H adaptive supply tracking (Example 5-14 step 23).           */
     if (!cs43131_wr(R_CLASSH_CTL, 0x1E)) return false;
 
-    /* Headphone detect: enabled, 500 ms unplug debounce (step 24), and
-     * unmask plug/unplug interrupts (step 27).                           */
-    if (!cs43131_wr(R_HP_DETECT, 0xC4)) return false;
+    /* Headphone detect in the datasheet's order (DS 4.5.1.4): clear the
+     * sticky status, unmask plug/unplug, set the debounce with detect off,
+     * then enable. 2.7.0 enabled first and then read-and-discarded the
+     * status, throwing away the first (0 ms) unplug event.               */
     (void)cs43131_rd(R_INT_STATUS1, &id);
     (void)cs43131_rd(R_INT_STATUS2, &id);
     uint8_t m1;
     if (!cs43131_rd(R_INT_MASK1, &m1)) return false;
-    s_mask1_awake = (uint8_t)(m1 & 0x9F);
+    s_mask1_awake = (uint8_t)(m1 & (uint8_t)~INT1_HP_FLAGS);
     if (!cs43131_wr(R_INT_MASK1, s_mask1_awake)) return false;
+    if (!cs43131_wr(R_HP_DETECT, HPDET_CFG)) return false;
+    if (!cs43131_wr(R_HP_DETECT, (uint8_t)(HPDET_CTRL_ON | HPDET_CFG))) return false;
+
+    /* Seed the state from the first event instead of assuming "present"
+     * (enabling detect reports the current state as a plug or unplug).
+     * No plug: at once (0 ms debounce); plug: after its 500 ms debounce. */
+    uint32_t t0 = HAL_GetTick();
+    uint8_t st = 0;
+    do {
+        if (cs43131_rd(R_INT_STATUS1, &st) && (st & INT1_HP_FLAGS)) break;
+        st = 0;
+        HAL_Delay(10);
+    } while (HAL_GetTick() - t0 < HP_SETTLE_MS);
+    (void)hp_update(st);
+    s_hp_ready = true;
+    s_hp_pending = CS_HP_EVENT_NONE;       /* boot state, not an event    */
+    s_hp_poll_t = HAL_GetTick();
 
     return true;
 }
@@ -278,19 +377,18 @@ static bool mclk_select(bool fam48)
         ok &= cs43131_rd(R_PLL_SET_1, &v);
         ok &= cs43131_wr(R_PLL_SET_1, (uint8_t)(v | 0x01u));    /* start   */
         if (!ok) return false;
-        (void)cs43131_rd(R_INT_STATUS1, &st);           /* clear sticky    */
+        if (cs43131_rd(R_INT_STATUS1, &st)) hp_note(st); /* clear sticky   */
         if (!wr_pdn((uint8_t)(s_pdn_shadow & (uint8_t)~PDN_PLL))) return false;
         uint32_t t0 = HAL_GetTick();
         do {
             if (!cs43131_rd(R_INT_STATUS1, &st)) return false;
+            hp_note(st);
             if (st & INT1_PLL_READY) break;
         } while (HAL_GetTick() - t0 < 100);
         if (!(st & INT1_PLL_READY)) {                   /* no lock: back off */
             wr_pdn((uint8_t)(s_pdn_shadow | PDN_PLL));
             return false;
         }
-        if (st & (INT1_HPDETECT_PLUG | INT1_HPDETECT_UNPLUG))
-            s_hp_present = (st & INT1_HPDETECT_PLUG) != 0;
         if (!cs43131_wr(R_SYS_CLK_CTL, SYSCLK_PLL_24M)) return false;
         HAL_Delay(1);                                   /* >= 150 us       */
         s_mclk_48k = true;
@@ -439,9 +537,8 @@ cs_hp_event_t cs43131_sleep(void)
     cs43131_wr(R_INT_MASK1, (uint8_t)(s_mask1_awake | INT1_HPDETECT_UNPLUG));
     (void)cs43131_rd(R_INT_STATUS1, &st);      /* release INT             */
     (void)cs43131_rd(R_INT_STATUS2, &st2);
-    cs_hp_event_t ev = CS_HP_EVENT_NONE;
-    if (st & INT1_HPDETECT_UNPLUG) { s_hp_present = false; ev = CS_HP_EVENT_UNPLUG; }
-    if (st & INT1_HPDETECT_PLUG)   { s_hp_present = true;  ev = CS_HP_EVENT_PLUG;   }
+    (void)hp_update(st);
+    cs_hp_event_t ev = hp_take();
 
     /* MCLK back to the internal RCO before the crystal stops, then
      * PLL, CLKOUT + XTAL off (~1 mA saved). HP-detect keeps running.     */
@@ -463,9 +560,15 @@ bool cs43131_wake(void)
 {
     uint8_t st;
     bool ok = xtal_clkout_start();
-    (void)cs43131_rd(R_INT_STATUS1, &st);
-    (void)cs43131_rd(R_INT_STATUS2, &st);
+    uint8_t st2;
+    if (!cs43131_rd(R_INT_STATUS1, &st)) st = 0;
+    (void)cs43131_rd(R_INT_STATUS2, &st2);
+    /* 2.7.0 discarded this: an unplug during sleep (masked, but latched)
+     * was lost and the player kept "headphones in". Now the state is
+     * re-read and any change is left pending for player_power_poll().    */
+    (void)hp_update(st);
     cs43131_wr(R_INT_MASK1, s_mask1_awake);
+    s_hp_poll_t = HAL_GetTick();
     return ok;
 }
 
@@ -492,14 +595,28 @@ bool cs43131_mute(bool on)
 cs_hp_event_t cs43131_service_irq_event(void)
 {
     uint8_t st1 = 0, st2 = 0;
-    cs43131_rd(R_INT_STATUS1, &st1);     /* read-to-clear                 */
-    cs43131_rd(R_INT_STATUS2, &st2);
-    cs_hp_event_t ev = CS_HP_EVENT_NONE;
-    /* Both flags can be latched (e.g. unplug masked during sleep, then a
-     * plug raised INT): the plug that fired the interrupt is the newest. */
-    if (st1 & INT1_HPDETECT_UNPLUG) { s_hp_present = false; ev = CS_HP_EVENT_UNPLUG; }
-    if (st1 & INT1_HPDETECT_PLUG)   { s_hp_present = true;  ev = CS_HP_EVENT_PLUG;   }
-    return ev;
+    if (!s_hp_ready) return CS_HP_EVENT_NONE;
+    if (!cs43131_rd(R_INT_STATUS1, &st1)) st1 = 0;   /* read-to-clear      */
+    (void)cs43131_rd(R_INT_STATUS2, &st2);
+    (void)hp_update(st1);
+    return hp_take();
+}
+
+cs_hp_event_t cs43131_hp_poll(bool irq)
+{
+    if (!s_hp_ready) return CS_HP_EVENT_NONE;
+    uint32_t now = HAL_GetTick();
+    /* Serve INT by its level too: a falling edge that was missed (or
+     * that arrived while the flag was being cleared) can't wedge it.     */
+    if (irq || HAL_GPIO_ReadPin(CODEC_INT_PORT, CODEC_INT_PIN) == GPIO_PIN_RESET) {
+        s_hp_poll_t = now;
+        return cs43131_service_irq_event();
+    }
+    if (s_hpst_ok && now - s_hp_poll_t >= HP_POLL_MS) {  /* pin level   */
+        s_hp_poll_t = now;
+        (void)hp_update(0);
+    }
+    return hp_take();
 }
 
 bool cs43131_headphones_present(void) { return s_hp_present; }

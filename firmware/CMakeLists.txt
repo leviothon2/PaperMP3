@@ -11,7 +11,7 @@
 
 cmake_minimum_required(VERSION 3.22)
 project(eink_mp3 C ASM)
-set(FW_VERSION "2.6.7")
+set(FW_VERSION "2.7.1")
 set(FW_CHANNEL "beta")
 
 set(CMAKE_C_STANDARD 11)
@@ -44,6 +44,13 @@ add_executable(${PROJECT_NAME}
     drivers/i2c_bus.c
     drivers/buttons.c
     drivers/eink.c
+    # 2.7.0: InkBoy display driver fork (github.com/kuslota/InkBoy, MIT), as
+    # ported and proven by the display-test firmware; see docs/DISPLAY.md
+    drivers/ssd1681_fast/ssd1681_fast.c
+    drivers/ssd1681_fast/ssd1681_port_stm32.c
+    drivers/inkboy/fast_display.c
+    drivers/inkboy/drive_counters.c
+    Core/esp_compat/esp_compat.c
     drivers/gfx.c
     drivers/cs43131.c
     drivers/npm1300.c
@@ -58,6 +65,7 @@ add_executable(${PROJECT_NAME}
     audio/audio_pipeline.c
     audio/dsd.c
     audio/tags.c
+    audio/timestretch.c
     # app
     app/power.c
     app/settings.c
@@ -70,12 +78,17 @@ add_executable(${PROJECT_NAME}
     app/library.c
     app/fuelgauge.c
     app/fwupdate.c
+    app/flash_store.c
+    app/podcast.c
     # assets
     assets/font_ui11.c
     assets/font_ui14.c
     assets/font_ui18b.c
     assets/font_ui17.c
     assets/font_ui21.c
+    assets/font_ui16b.c
+    assets/font_ui19b.c
+    assets/font_ui23b.c
     # third-party (single-file / small libs)
     ${TP}/fatfs/ff.c
     ${TP}/fatfs/ffunicode.c
@@ -120,7 +133,10 @@ set_source_files_properties(${HAL_SRC} ${TP}/fatfs/ff.c ${TP}/fatfs/ffunicode.c
 
 target_include_directories(${PROJECT_NAME} PRIVATE
     Core/Inc
+    Core/esp_compat
     drivers
+    drivers/ssd1681_fast
+    drivers/inkboy
     audio
     app
     assets
@@ -171,7 +187,12 @@ list(APPEND SPEED_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/audio/decoder.c
     ${CMAKE_CURRENT_SOURCE_DIR}/audio/resampler.c
     ${CMAKE_CURRENT_SOURCE_DIR}/audio/eq.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/audio/audio_pipeline.c)
+    ${CMAKE_CURRENT_SOURCE_DIR}/audio/audio_pipeline.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/audio/timestretch.c
+    # the per-pixel drive planner runs once per 20 ms scan
+    ${CMAKE_CURRENT_SOURCE_DIR}/drivers/inkboy/drive_counters.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/drivers/inkboy/fast_display.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/drivers/ssd1681_fast/ssd1681_fast.c)
 set_property(SOURCE ${SPEED_SRC} APPEND PROPERTY COMPILE_OPTIONS -O2)
 
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".elf")
@@ -181,6 +202,10 @@ target_link_options(${PROJECT_NAME} PRIVATE
     -Wl,-Map=${PROJECT_NAME}.map
 )
 target_link_libraries(${PROJECT_NAME} PRIVATE m)   # libm: EQ design, lrintf
+
+# InkBoy's driver logs through ESP_LOGx; warnings and errors are kept in a
+# small RAM ring, everything goes to SWO when a debugger enables ITM.
+target_compile_definitions(${PROJECT_NAME} PRIVATE LOG_LOCAL_LEVEL=ESP_LOG_INFO)
 
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${PROJECT_NAME}> ${PROJECT_NAME}.bin

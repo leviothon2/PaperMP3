@@ -61,6 +61,13 @@ void power_poll(void);
 
 /* Run the whole sleep cycle now; returns after wake-up.                  */
 void power_sleep_now(void);
+/* 2.7.0: sleep at the next power_poll() if nothing blocks it (sleep
+ * timer ran out).                                                        */
+void power_request_sleep(void);
+/* 2.7.0: a panel that did not come back after two resets gets a power-on
+ * reset by cycling the +3.3 V rail - only while nothing else needs the
+ * rail (music playing, USB storage / DAC). Paused playback is kept.      */
+void power_panel_service(void);
 
 /* Inactivity timeout options (index stored in settings.sleep_timeout).   */
 #define POWER_TIMEOUT_COUNT   6u        /* 2, 5, 10, 30 min, 1 h, never */

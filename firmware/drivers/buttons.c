@@ -4,15 +4,17 @@
  */
 #include "buttons.h"
 #include "board.h"
-#include "dfu_entry.h"
 #include "diag.h"
 #include "stm32u5xx_hal.h"
 
-#define DEBOUNCE_MS       20u
-#define LONG_MS          700u
-#define DOUBLE_GAP_MS    300u
-#define REPEAT_DELAY_MS  500u
-#define REPEAT_RATE_MS   150u
+/* dt-0.2.0: timing is a runtime setting (buttons_set_timing); the player's
+ * constants are the defaults (BTN_TIMING_DEFAULT).                        */
+static btn_timing_t s_tm = BTN_TIMING_DEFAULT;
+#define DEBOUNCE_MS      ((uint8_t)s_tm.debounce_ms)
+#define LONG_MS          ((uint32_t)s_tm.long_ms)
+#define DOUBLE_GAP_MS    ((uint32_t)s_tm.double_gap_ms)
+#define REPEAT_DELAY_MS  ((uint32_t)s_tm.repeat_delay_ms)
+#define REPEAT_RATE_MS   ((uint32_t)s_tm.repeat_rate_ms)
 #define REBOOT_CHORD_MS 5000u
 #define REBOOT_GRACE_MS 1500u   /* main loop gets this long to act        */
 
@@ -41,9 +43,11 @@ typedef struct {
     uint32_t t_press;          /* tick when press became stable           */
     uint32_t t_release;        /* tick of last release (double detect)    */
     uint32_t t_repeat;
+    uint32_t t_origin;         /* dt-0.2.0: physical press / repeat tick  */
     bool     short_pending;    /* waiting to see if a double follows      */
     bool     ignore;           /* swallow until released (wake press)     */
     bool     chord;            /* part of a multi-key hold: stay silent   */
+    bool     on_press;         /* 2.7.0: SHORT already sent on the press  */
 } btn_state_t;
 
 static volatile btn_state_t s_st[BTN_COUNT];
@@ -54,12 +58,45 @@ static btn_event_t   s_evq[EVQ_LEN];
 static volatile uint8_t s_evq_w, s_evq_r;
 
 static uint32_t s_chord_start;   /* SW4+SW5 reboot chord timer            */
+static uint32_t s_nav_chord_start; /* SW2+SW3 quick-menu chord timer      */
+static bool     s_nav_chord_fired;
 static uint32_t s_ignore_since;  /* tick of buttons_ignore_until_release  */
 static uint8_t  s_seen_released; /* bit per key: released since boot      */
 static volatile uint8_t s_rep_queued; /* bit per key: a REPEAT is queued */
 static volatile btn_reboot_t s_reboot_req;
 static uint32_t s_reboot_req_t;
 #define IGNORE_MIN_MS     60u    /* contact bounce right after wake-up    */
+
+void buttons_set_timing(const btn_timing_t *t)
+{
+    btn_timing_t v = *t;
+    if (v.debounce_ms < 2) v.debounce_ms = 2;
+    if (v.debounce_ms > 50) v.debounce_ms = 50;
+    if (v.long_ms < 200) v.long_ms = 200;
+    if (v.double_gap_ms < 100) v.double_gap_ms = 100;
+    if (v.repeat_delay_ms < 100) v.repeat_delay_ms = 100;
+    if (v.repeat_rate_ms < 30) v.repeat_rate_ms = 30;
+    if (v.chord_ms < 150) v.chord_ms = 150;
+    if (v.chord_ms > 2000) v.chord_ms = 2000;
+    __disable_irq();
+    s_tm = v;
+    s_rt[BTN_SW1].allow_double = v.sw1_double;
+    for (int b = 0; b < BTN_COUNT; b++)
+        if (s_st[b].integrator > v.debounce_ms) s_st[b].integrator = v.debounce_ms;
+    __enable_irq();
+}
+
+const btn_timing_t *buttons_timing(void) { return &s_tm; }
+
+/* Keys that act on press when nav_on_press is set: the navigation keys.  */
+static volatile bool s_press_mode = true;
+void buttons_press_mode(bool allow_on_press) { s_press_mode = allow_on_press; }
+
+static bool acts_on_press(btn_id_t b)
+{
+    return s_tm.nav_on_press && s_press_mode &&
+           (b == BTN_SW2 || b == BTN_SW3 || b == BTN_SW4 || b == BTN_SW5);
+}
 
 static void push_event(btn_id_t id, btn_event_type_t type)
 {
@@ -73,7 +110,7 @@ static void push_event(btn_id_t id, btn_event_type_t type)
     if (type == BTN_EV_REPEAT && (s_rep_queued & bit)) return;
     uint8_t next = (uint8_t)((s_evq_w + 1) % EVQ_LEN);
     if (next == s_evq_r) return;               /* full: drop newest       */
-    s_evq[s_evq_w] = (btn_event_t){ id, type };
+    s_evq[s_evq_w] = (btn_event_t){ id, type, s_st[id].t_origin };
     if (type == BTN_EV_REPEAT) s_rep_queued |= bit;
     s_evq_w = next;
 }
@@ -112,6 +149,7 @@ void buttons_ignore_until_release(void)
     s_evq_r = s_evq_w;
     s_rep_queued = 0;
     s_chord_start = 0;
+    s_nav_chord_start = 0;
     s_ignore_since = HAL_GetTick();
     __enable_irq();
 }
@@ -190,14 +228,22 @@ void buttons_tick_1ms(void)
         /* --- edge handling -------------------------------------------- */
         if (st->stable && !was) {                       /* press           */
             st->t_press    = now;
+            /* The physical press began DEBOUNCE_MS earlier: that is the latency origin.         */
+            st->t_origin   = now - DEBOUNCE_MS;
             st->long_fired = false;
             st->t_repeat   = now + REPEAT_DELAY_MS;
+            st->on_press   = acts_on_press((btn_id_t)b);
+            if (st->on_press) push_event((btn_id_t)b, BTN_EV_SHORT);
         }
         if (!st->stable && was) {                       /* release         */
             if (st->chord) {
                 st->chord = false;                      /* silent release  */
                 st->short_pending = false;
+            } else if (st->on_press) {
+                /* already reported on press */
             } else if (!st->long_fired) {
+                /* Release-acting keys: the latency origin is the (physical) release.          */
+                st->t_origin = now - DEBOUNCE_MS;
                 if (s_rt[b].allow_double) {
                     if (st->short_pending &&
                         (now - st->t_release) <= DOUBLE_GAP_MS) {
@@ -225,6 +271,7 @@ void buttons_tick_1ms(void)
             (now - st->t_press) >= LONG_MS) {
             st->long_fired = true;
             st->short_pending = false;
+            st->t_origin = now;
             /* Volume keys use repeat, not long. */
             if (b == BTN_SW1 || b == BTN_SW2 || b == BTN_SW3)
                 push_event((btn_id_t)b, BTN_EV_LONG);
@@ -234,6 +281,7 @@ void buttons_tick_1ms(void)
         if (st->stable && s_rt[b].allow_repeat &&
             (int32_t)(now - st->t_repeat) >= 0) {
             st->t_repeat = now + REPEAT_RATE_MS;
+            st->t_origin = now;                 /* latency origin of this repeat          */
             push_event((btn_id_t)b, BTN_EV_REPEAT);
         }
     }
@@ -242,6 +290,26 @@ void buttons_tick_1ms(void)
     if (held >= 2) {
         for (int b = 0; b < BTN_COUNT; b++)
             if (s_st[b].stable) { s_st[b].chord = true; s_st[b].short_pending = false; }
+    }
+
+    /* --- 2.7.0: SW2 + SW3 (and nothing else) held for chord_ms = one
+     *     BTN_EV_CHORD. Goes straight into the queue: push_event() drops
+     *     everything from keys that are part of a chord.                  */
+    if (held == 2 && s_st[BTN_SW2].stable && s_st[BTN_SW3].stable &&
+        !s_st[BTN_SW2].ignore && !s_st[BTN_SW3].ignore) {
+        if (s_nav_chord_start == 0) {
+            s_nav_chord_start = now ? now : 1;
+            s_nav_chord_fired = false;
+        } else if (!s_nav_chord_fired && now - s_nav_chord_start >= s_tm.chord_ms) {
+            s_nav_chord_fired = true;
+            uint8_t next = (uint8_t)((s_evq_w + 1) % EVQ_LEN);
+            if (next != s_evq_r) {
+                s_evq[s_evq_w] = (btn_event_t){ BTN_SW2, BTN_EV_CHORD, s_nav_chord_start };
+                s_evq_w = next;
+            }
+        }
+    } else {
+        s_nav_chord_start = 0;
     }
 
     /* --- SW4+SW5 held 5 s => reboot; with SW1 (play) also held =>

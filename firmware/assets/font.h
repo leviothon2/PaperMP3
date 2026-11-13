@@ -31,5 +31,9 @@ extern const font_t font_ui14;    /* menu items, metadata            */
 extern const font_t font_ui18b;   /* bold: track title, menu headers */
 extern const font_t font_ui17;    /* 2.6.0 text size "medium" lists  */
 extern const font_t font_ui21;    /* 2.6.0 text size "large" lists   */
+/* 2.7.0: highlight style "bold" - the selected row, bold and one size up */
+extern const font_t font_ui16b;   /* with small lists (ui14)         */
+extern const font_t font_ui19b;   /* with medium lists (ui17)        */
+extern const font_t font_ui23b;   /* with large lists (ui21)         */
 
 #endif /* FONT_H */

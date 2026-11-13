@@ -243,7 +243,40 @@ FAULT_STUB(MemManage_Handler,   2)
 FAULT_STUB(BusFault_Handler,    3)
 FAULT_STUB(UsageFault_Handler,  4)
 FAULT_STUB(SecureFault_Handler, 5)
-FAULT_STUB(NMI_Handler,         6)
+
+/* 2.7.0 (display test dt-0.2.0): the settings page (last 8 KB of a bank, app/flash_store.c) is written in place. A
+ * reset or brown-out in the middle of a quadword program leaves a double ECC error there, and reading
+ * it raises an NMI. Such an NMI is acknowledged and counted (flash_store.c checks the counter around
+ * every record read and treats the record as damaged); any other NMI is a fault as before.        */
+volatile uint32_t g_flash_ecc_nmi;
+int diag_nmi_flash_ecc(void);
+int diag_nmi_flash_ecc(void)
+{
+    uint32_t e = FLASH->ECCR;
+    if (!(e & FLASH_ECCR_ECCD) || (e & FLASH_ECCR_ADDR_ECC) < 0x7E000u) return 0;
+    FLASH->ECCR = e;                    /* ECCD/ECCC are write-1-to-clear */
+    g_flash_ecc_nmi++;
+    return 1;
+}
+
+__attribute__((naked)) void NMI_Handler(void)
+{
+    __asm volatile(
+        "push  {r0, lr}        \n"
+        "bl    diag_nmi_flash_ecc\n"
+        "mov   r12, r0         \n"
+        "pop   {r0, lr}        \n"
+        "cmp   r12, #0         \n"
+        "it    ne              \n"
+        "bxne  lr              \n"
+        "tst   lr, #4          \n"
+        "ite   eq              \n"
+        "mrseq r0, msp         \n"
+        "mrsne r0, psp         \n"
+        "movs  r1, #6          \n"
+        "mov   r2, lr          \n"
+        "b     diag_fault_entry\n");
+}
 
 /* ---- SD log ----------------------------------------------------------------- */
 

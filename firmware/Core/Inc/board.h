@@ -92,9 +92,15 @@
 
 #define CODEC_RST_PORT             GPIOB        /* net RST - 10k pull-down */
 #define CODEC_RST_PIN              GPIO_PIN_0
-#define CODEC_INT_PORT             GPIOB        /* net INT - open drain, PU to 1.8 V */
+#define CODEC_INT_PORT             GPIOB        /* net INT - open drain; V2 has NO external
+                                                 * pull-up: 2.7.1 enables the internal one */
 #define CODEC_INT_PIN              GPIO_PIN_10  /* EXTI10 (V2: was PB1)    */
 #define CODEC_INT_EXTI_IRQn        EXTI10_IRQn
+/* Jack PJ-3401: HP_DETECT (codec pin 22) -> jack pin 6, pin 5 -> GND.
+ * The codec expects LOW = plug in. If this jack's 6-5 switch turns out
+ * to be closed with NO plug (detection reads backwards), set this to 1:
+ * it sets HPDETECT_INV in the codec.                                     */
+#define BOARD_HPDETECT_INVERT      0
 
 /* CS43131 I2C address: ADR strapped to GND -> low bits 00 (see cs43131.h) */
 
@@ -195,6 +201,9 @@
 #define PMIC_IRQ_PIN               GPIO_PIN_3   /* EXTI3                   */
 #define PMIC_IRQ_EXTI_IRQn         EXTI3_IRQn
 #define PWR_3V3_SETTLE_MS          3u           /* BUCK2 soft-start + margin */
+/* 2.7.0: off time of the panel-recovery rail cycle (display test: at
+ * least 100 ms, so panel and card see a real power-on reset).            */
+#define PWR_3V3_RECOVER_OFF_MS     100u
 #define PWR_VBUS_POLL_MS           250u         /* polling role only       */
 
 /* nPM1300 GPIO index wired to PC3 (GPIO0 on the schematic).              */

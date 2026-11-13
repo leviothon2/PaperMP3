@@ -43,12 +43,36 @@ typedef enum {
     BTN_EV_LONG,        /* held past 700 ms (fires once)                     */
     BTN_EV_DOUBLE,      /* SW1: two shorts within 300 ms                     */
     BTN_EV_REPEAT,      /* auto-repeat while held (SW2..SW5)                 */
+    BTN_EV_CHORD,       /* 2.7.0: SW2 + SW3 held together for chord_ms; id = SW2.
+                         * Fires once; both keys then stay silent until released
+                         * (no skip, no repeat, no long press on the way).     */
 } btn_event_type_t;
 
 typedef struct {
     btn_id_t         id;
     btn_event_type_t type;
+    uint32_t         t;     /* dt-0.2.0: HAL tick of the physical press (debounce removed)
+                             * or of the repeat - origin for key-to-display latency       */
 } btn_event_t;
+
+/* dt-0.2.0: runtime timing (defaults = the player's constants).
+ *   sw1_double:   SW1 double-press = back. Off: every SW1 short fires on release at once
+ *                 (no 300 ms wait), back stays on SW3 long.
+ *   nav_on_press: SW2..SW5 report SHORT on the debounced press instead of the release
+ *                 (and stay silent on release); long/repeat unchanged.                     */
+typedef struct {
+    uint16_t long_ms, double_gap_ms, repeat_delay_ms, repeat_rate_ms;
+    uint8_t  debounce_ms;
+    bool     sw1_double, nav_on_press;
+    uint16_t chord_ms;      /* 2.7.0: SW2 + SW3 hold time for BTN_EV_CHORD      */
+} btn_timing_t;
+#define BTN_TIMING_DEFAULT { 700, 300, 500, 150, 20, true, false, 350 }
+void buttons_set_timing(const btn_timing_t *t);
+/* 2.7.0: nav_on_press only acts while this is true. The UI turns it off on
+ * screens where a release-time decision matters (Now Playing: the two skip
+ * keys pressed together open the quick menu and must not skip first).      */
+void buttons_press_mode(bool allow_on_press);
+const btn_timing_t *buttons_timing(void);
 
 void buttons_init(void);
 void buttons_tick_1ms(void);                 /* call from SysTick           */

@@ -6,6 +6,7 @@
 #include "diag.h"
 #include "../audio/decoder.h"
 #include "library.h"
+#include "podcast.h"
 #include "ff.h"
 
 #include <stdlib.h>
@@ -22,6 +23,7 @@ static bool     s_open, s_is_scan, s_suspended;
  * our own - entries come from the library index files.                  */
 typedef enum { PL_SRC_FILE, PL_SRC_SONGS, PL_SRC_RANGE } pl_src_t;
 static pl_src_t s_src;
+static bool     s_is_pod;              /* 2.7.0: the /Podcasts list          */
 static uint32_t s_range_first;
 static FIL      s_fil;
 static char     s_open_path[PL_PATH_MAX];  /* for suspend/resume          */
@@ -90,6 +92,8 @@ static bool scan_dir(FIL *idx, const char *dir_path, int depth)
         strcat(path, "/");
         strcat(path, fi.fname);
         if (fi.fattrib & AM_DIR) {
+            /* 2.7.0: podcasts are not music (whole-card scan, no /Music). */
+            if (depth == 0 && !strcasecmp(fi.fname, "Podcasts")) continue;
             scan_dir(idx, path, depth + 1);
         } else if (dec_format_from_path(fi.fname) != DEC_FMT_UNKNOWN) {
             f_puts(path, idx);
@@ -171,6 +175,18 @@ bool playlist_open(const char *file)
     s_shuffled = false;
     s_shuffle_map_valid = 0;
     s_src = PL_SRC_FILE;
+    s_is_pod = false;
+    if (file && !strcmp(file, POD_LIST_SPEC)) {
+        /* The podcast list is an index file like the "Play all" scan.     */
+        if (!podcast_refresh()) return false;
+        if (f_open(&s_fil, podcast_index_path(), FA_READ) != FR_OK) return false;
+        s_open = true;
+        s_is_scan = false;
+        s_is_pod = true;
+        strcpy(s_open_path, podcast_index_path());
+        if (!index_lines()) { f_close(&s_fil); s_open = false; return false; }
+        return true;
+    }
     if (file && file[0] == '@') return open_library_view(file);
 
     char path[PL_PATH_MAX];
@@ -279,6 +295,71 @@ void playlist_set_shuffle(bool on, uint32_t seed)
 }
 
 bool playlist_shuffled(void) { return s_shuffled; }
+
+/* ---- 2.7.0: remove one entry from a /Playlists file ------------------------ */
+
+bool playlist_is_file(void)
+{
+    return s_open && s_src == PL_SRC_FILE && !s_is_scan && !s_is_pod;
+}
+
+bool playlist_is_podcasts(void) { return s_open && s_is_pod; }
+
+bool playlist_remove(uint32_t pos)
+{
+    if (!playlist_is_file() || pos >= s_count) return false;
+    uint32_t line_idx = (s_shuffled && s_shuffle_map_valid) ? s_map[pos] : pos;
+    diag_step(STEP_PLAYLIST_OPEN);
+
+    /* The UI may be browsing this very file through its own handle.      */
+    playlist_browse_close();
+
+    /* Copy every line except entry number line_idx into a temp file next
+     * to the list, then swap the files. Comment and blank lines are kept. */
+    char tmp_path[PL_PATH_MAX];
+    if (strlen(PLAYLIST_DIR) + 12u > sizeof tmp_path) return false;
+    strcpy(tmp_path, PLAYLIST_DIR);
+    strcat(tmp_path, "/~list.tmp");
+
+    FIL out;
+    if (f_open(&out, tmp_path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) return false;
+    char line[PL_PATH_MAX];
+    uint32_t entry = 0;
+    bool ok = true, removed = false;
+    f_lseek(&s_fil, 0);
+    while (ok && f_gets(line, sizeof line, &s_fil)) {
+        bool is_entry = line[0] && line[0] != '#' && line[0] != '\n' && line[0] != '\r';
+        if (is_entry && entry < PL_MAX_TRACKS) {
+            if (entry++ == line_idx) { removed = true; continue; }
+        }
+        UINT bw = 0, n = (UINT)strlen(line);
+        ok = f_write(&out, line, n, &bw) == FR_OK && bw == n;
+    }
+    ok = (f_close(&out) == FR_OK) && ok && removed;
+    if (!ok) { f_unlink(tmp_path); return false; }
+
+    f_close(&s_fil);
+    s_open = false;
+    if (f_unlink(s_open_path) != FR_OK || f_rename(tmp_path, s_open_path) != FR_OK) {
+        /* The original is either untouched or gone with the copy still
+         * there under its temp name: try to put it in place once more.    */
+        f_rename(tmp_path, s_open_path);
+    }
+    if (f_open(&s_fil, s_open_path, FA_READ) != FR_OK) { s_count = 0; return false; }
+    s_open = true;
+
+    uint32_t old_count = s_count;
+    bool have = index_lines();                  /* s_count = old_count - 1 */
+    /* Keep the play order: drop position `pos` from the shuffle map and
+     * close the gap in the line numbers.                                  */
+    if (s_shuffled && s_shuffle_map_valid) {
+        for (uint32_t i = pos; i + 1u < old_count; i++) s_map[i] = s_map[i + 1u];
+        for (uint32_t i = 0; i < s_count; i++)
+            if (s_map[i] > line_idx) s_map[i]--;
+    }
+    (void)have;
+    return true;
+}
 
 /* ---- "Play all" scan access for the library builder ----------------------- */
 

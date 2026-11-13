@@ -41,6 +41,16 @@ bool     playlist_track(uint32_t pos, char *path, uint32_t path_len);
 void     playlist_set_shuffle(bool on, uint32_t seed);
 bool     playlist_shuffled(void);
 
+/* 2.7.0 */
+bool     playlist_is_file(void);       /* a /Playlists file is open (not
+                                          a library view, scan or podcasts) */
+bool     playlist_is_podcasts(void);
+/* Delete entry `pos` (play order) from the open /Playlists file on the
+ * card. The play order of the remaining entries is kept; afterwards
+ * position `pos` is what used to be the next entry. Closes the UI's
+ * browse handle (playlist_browse_open() again afterwards).               */
+bool     playlist_remove(uint32_t pos);
+
 /* System sleep: close the open list file (FatFs handles do not survive an
  * SD power cycle) / re-open it. The line index and shuffle map stay in
  * RAM (Stop 2 retains SRAM).                                              */

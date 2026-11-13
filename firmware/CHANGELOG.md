@@ -1,5 +1,97 @@
 # Changelog
 
+## 2.7.1 (beta) — 2026-11-13
+
+2.7.0 with headphone detect fixed. In 2.7.0 the detect state never changed after boot: booted with headphones it never saw them unplugged, booted without it never saw them plugged in.
+
+**Not run on the board yet.** Builds with zero warnings in project code; the new host test below reproduces the 2.7.0 failure and passes with 2.7.1.
+
+### Headphone detect
+
+- **INT pull-up.** The codec's INT# is open drain, and the V2 board has no pull-up on the INT net (`board.h` claimed one; `cs43131_init()` set `GPIO_NOPULL`). After the first event the line was left floating low, so EXTI10 never saw another falling edge. PB10 now uses the STM32's internal pull-up (~40 kΩ to 1.8 V; about 45 µA only while the codec holds INT low). A 10–100 kΩ resistor from INT to +1.8 V on the next board revision is still recommended.
+- **No missed edges.** The main loop now also serves INT while PB10 reads low, not only when the EXTI flag is set (`cs43131_hp_poll()`, called from `player_power_poll()`). Once the codec's HP_STATUS register has agreed with a plug/unplug event, the debounced pin level is also re-read every 500 ms. If HP_STATUS ever disagrees with an event, it is ignored from then on and the event flags alone are used.
+- **Start-up state is read, not assumed.** The detect block is set up in the datasheet's order (§4.5.1.4: clear status, unmask, debounce with detect off, then enable). 2.7.0 enabled first and then read and discarded the status, which threw away the 0 ms unplug event. The state at boot now comes from the first event after enabling. Booting with headphones in waits up to 0.6 s for the 500 ms plug debounce; without headphones there is no wait.
+- **Events during sleep are kept.** `cs43131_wake()` and the crystal and PLL start polls used to read and discard Interrupt Status 1. An unplug while asleep (masked, but still latched) was lost, so the player kept reporting "headphones in". Every read of that register now goes through one function that updates the state, and a change found on wake is reported to the player on the next main-loop lap.
+- **Debounce comment corrected.** `0xC4` gives a 0 ms *unplug* (rising) and a 500 ms *plug* (falling) debounce; 2.7.0's comment had them swapped. The value itself is unchanged.
+- **Jack polarity switch.** `BOARD_HPDETECT_INVERT` in `board.h` (default 0) sets the codec's HPDETECT_INV. Set it to 1 if the PJ-3401's pin 6–5 switch turns out to be closed with no plug, which would make detection read backwards.
+
+### Checks (no board needed)
+
+- `tools/host_test/run.sh` adds `test_hpdetect.c`: `drivers/cs43131.c` against a model of the codec's detect block (debounce, sticky flags, masks, open-drain INT with or without pull-up, EXTI on falling edges). Scenarios: plug and unplug both ways from either boot state, a lost EXTI edge, unplug while asleep, plug and out-and-in while asleep, and a floating-low INT. Each runs twice, the second time with HP_STATUS polarity swapped. 2.7.0's driver fails scenarios 1–4 in this model.
+- Existing host tests, `tools/ui_sim` and `check_safety.py` still pass.
+
+### Notes
+
+- Image 470 KB of the 504 KB limit with the toolchain used for this build (GCC 13.2, Ubuntu `gcc-arm-none-eabi`); the headphone changes add about 0.5 KB. Static RAM is unchanged.
+
+## 2.7.0 (beta) — 2026-11-12
+
+2.6.7 plus everything the display-test firmware (dt-0.1.0 … dt-0.2.1) established, with the panel now driven by the fork of InkBoy's display driver ([github.com/kuslota/InkBoy](https://github.com/kuslota/InkBoy)), and a reworked menu: quick menu on Now Playing, sleep timer, podcasts, new main-menu order, Device settings with sections, wrap-around lists and five cursor styles.
+
+**Not run on the board yet.** It builds with zero warnings in project code, and the parts that can run on a PC are tested there (see "Checks" below). The first install can go through the SD card from 2.6.x (**Settings → Firmware**); 2.6.7 stays in the other bank as **Previous**.
+
+### From the display-test firmware
+
+- **InkBoy display drive ("fast", the default).** `drivers/ssd1681_fast` (driver + STM32 port) and `drivers/inkboy` (dithered drive, per-pixel pulse counters) are the display-test files; `drivers/eink.c` is now a thin front-end over them that keeps the player's `eink_*` calls.
+  - A screen change is a burst of about 20 ms scans that drive only the pixels that change, 8 pulses each: about 0.3 s, **no flash**. The main loop delivers one scan per lap, so keys are read between scans and a new frame replaces the target at once — holding a key scrolls without waiting for each refresh to finish.
+  - Song changes on Now Playing (album art included) use the same drive, so they no longer flash.
+  - A clean (flashing) refresh runs when a session starts (after boot, after wake, after leaving a USB mode), when **Full refresh** (often / normal / rarely = every 40 / 120 / 250 screen changes) says so, and when the driver's own limit of 2400 scans comes into view. InkBoy's limits (2402 activations per power-on, clean every 2400) are unchanged; the front-end renews the session before they are reached.
+  - Grayscale is not built in: InkBoy's planner needs over 230 KB of RAM and the player has 2 KB to spare. Album art stays 1-bit dithered.
+- **Classic drive** (**Device settings → Display drive: classic**): the factory (OTP) waveforms exactly as in 2.6.7 — full, partial, partial + reinforcing pass. It is also used automatically:
+  - **while a USB prompt, USB storage or USB DAC is active.** The register waveforms hung 2.5.1–2.6.2 on exactly those screens and the cause was never isolated (display test DESIGN.md §3.5), so no register waveform is loaded there;
+  - **for the boot screen**, so wiring, level shifter, booster and BUSY are proven by the known-good path first;
+  - **after a restart caused by a fault, brownout, watchdog or init error**, until the next normal start or until you pick a drive in Device settings — a crash must not turn into a refresh-and-reboot loop.
+- **Results applied.**
+  - The OTP hot-weather "fast full" is gone: it measured *slower* than the normal full on this panel (1728 ms against 1390 ms).
+  - 8 pulses per pixel and 20 MHz panel SPI are the defaults (**Ink strength** 1–5 = 4–8 pulses; `spi_fast=0` in `settings.txt` gives 10 MHz).
+  - **Edge clean-up** (off / 1 px / 2 px) is the display test's edge halo.
+- **Panel faults are faults.** A BUSY timeout or SPI error closes the driver (deep sleep attempt, level shifter off) instead of carrying on. It is re-opened from a hardware reset 3 s later, twice; if the panel is still silent the +3.3 V rail is cycled once — only while nothing is playing and no USB data mode is active, with a paused track kept — and after that it is retried every 30 s. **About** shows the fault count.
+- **USB input limit before the first boost.** The nPM1300's VBUS limit is raised from its 100 mA start-up value before the panel is first driven.
+- **Hardened SD driver** (`drivers/sdcard.c` from dt-0.2.1): a reset peripheral and cleared handle for every attempt, the failing stage and error bits kept, CMD12 recovery after a failed transfer, 250 / 500 ms transfer timeouts, and **12 MHz** instead of 24 MHz (the read round trip through the TXS02612 leaves no margin at 24 MHz).
+  - The card is started with up to three tries. If it initialises but 4-bit reads fail, it is used on DAT0 only for that session.
+  - The "No SD card / bad card" screen and **About** now say why: `SD fail: IDENTIFY CTIMEOUT`, `SD ok, 12 MHz 1-bit (fallback)`.
+  - `sd_clock_div` and `sd_4bit` in `settings.txt` change the bus (1 = 24 MHz as in 2.6.7).
+- **Settings in internal flash** (`app/flash_store.c`): the device settings are also kept in the last 8 KB page of the running bank and loaded before the card and the panel are touched, so the SD bus settings, key timing and display drive work without a card. `settings.txt` still wins when it loads. Volume and the resume point stay on the card only (they change too often). The image limit is now **504 KB**; the NMI handler tolerates a double-ECC error on that page only.
+- **Key timing** (`drivers/buttons.c` from dt-0.2.0): **Double-press back** on/off (off: select acts at once instead of after 300 ms; back is then a long press of the up key), **Keys act on: press / release** for the list keys, **Long press** 0.5 / 0.7 / 1.0 s.
+- Not taken over: the test pages themselves (patterns, benchmark, SD diagnostics, results log) and the 2.6.6 rail policy.
+
+### Playback
+
+- **Headphone gate** (**Headphone detect**, on by default). With the jack empty a song still loads — title, art, position — but stays paused, play does nothing ("Plug in headphones"), and unplugging pauses as before. The USB DAC keeps consuming the stream but sends silence. Switch it off if your board's detect pin misbehaves.
+- **Quick menu.** On Now Playing, hold **both skip keys** for about 0.35 s, or **hold play** — **Quick menu: skip keys / hold play / either**. The music keeps playing. Rows:
+  - **Speed** (podcasts only, at the top) — 0.8×, 1.0×, 1.2×, 1.5×, 1.75×, 2.0×, one global setting.
+  - **Sleep timer** — opens a list (off, 5 … 120 min). Choosing one returns to the song, with a moon and the minutes in the status bar. The number is the time you set; it does not count down.
+  - **Remove from playlist** — asks first; only a **long press of play** removes, any other key cancels. The line is taken out of the `.m3u` on the card (the audio file stays), the play order of the rest is kept, and the next song starts. Shown only when a playlist file is playing.
+  - **Loop song** — repeats the current song; off returns to the Repeat setting you had.
+  - **Up next** — the rest of the current list. Choosing a song jumps to it and closes the menu; the queue then starts after that song.
+- **Sleep timer options** (Device settings): **Fade out** off / 10 / 30 / 60 s, and **Finish the song** (pause at the end of the current song instead of mid-song; the next song is loaded so resume continues there). When the timer runs out the player pauses and goes to sleep.
+- **Podcasts.** Every audio file under `/Podcasts` (sub-folders allowed, up to 200) is one plain list, sorted by name — no Shuffle or Play rows, you choose an episode. Each row shows **new**, **26m left** or **played**. An episode resumes where it stopped and playback stops at its end. Podcasts are left out of Shuffle all, Music, Albums and Artists. The **Podcasts** row appears on the main menu when the folder has episodes.
+  - Speed changes the tempo, not the pitch (overlap-add time stretching, `audio/timestretch.c`), for PCM up to 48 kHz; at 1.0× the audio path is untouched.
+
+### Menus
+
+- **Main menu:** Last played, Playlists, Shuffle all, Music, Albums, Artists, (Podcasts), Device settings. Playlists are now one row that opens the list of playlists. **Last played** resumes where you were (it reads **Now playing** while something is loaded).
+- **Device settings** (was Settings), one list with section headings: Display, Playback, Sleep timer, Controls, Power & USB, System. Values are right-aligned. **About** shows version, SD status, display drive and scan counts, battery, headphones and the last reset.
+- **Lists wrap around:** up from the first row goes to the last and the other way round. A held key stops at the end.
+- **Highlight:** Invert (as before), Bold (selected row bold and one size larger), Arrow, Bar, Frame. Only the selected row changes; the others keep their font and position.
+- Status bar: sleep-timer mark, pause bars, loop mark, shuffle, battery. Titles without art (and all podcasts) wrap over up to three lines.
+- **Contrast** is replaced by **Ink strength** (the forked driver has no raw-voltage interface, by design); the `contrast=` key is ignored.
+
+### Checks (no board needed)
+
+- `tools/host_test/run.sh`:
+  - the panel front-end and driver against a fake SSD1681 — every settled refresh matches the framebuffer pixel for pixel, through session start, mid-burst retargeting, the USB guard, sleep / wake, 1400 screen changes across the driver's activation limit, the classic drive, a BUSY fault with rail-cycle recovery and an SPI fault; command 0x30 never sent;
+  - the time stretcher at 0.8–2.0× and 22–48 kHz (speed ratio within 2 %, no discontinuities);
+  - playlist removal, the podcast list and listening positions with the real FatFs on a RAM disk.
+- `tools/ui_sim/run.sh` runs the real `ui.c` with mocked hardware through every screen, checks the navigation rules (wrap-around, headers skipped, quick-menu triggers, remove confirmation, queue jump, headphone gate) and writes the screens to PNG.
+- `python3 tools/check_safety.py`: the reviewed panel command list, one LUT loader, SPI1 only in the port, flash writes limited to the updater and settings page 63.
+
+### Notes
+
+- Image 474 KB of the 504 KB limit. Static RAM is at 99.7 % (2 KB spare; the 160 KB heap and 48 KB stack are unchanged) — a new static buffer has to replace an old one.
+- New `settings.txt` keys: `display_drive`, `ink`, `edge_cleanup`, `highlight`, `spi_fast`, `hp_detect`, `podcast_speed`, `timer_min`, `timer_fade_s`, `timer_song_end`, `quick_key`, `btn_sw1_double`, `btn_nav_on_press`, `btn_long_ms`, `sd_clock_div`, `sd_4bit`.
+- New files on the card: `/.eplayer/podcasts.idx` (the list, rebuilt after every mount) and `/.eplayer/podcasts.dat` (positions).
+
 ## 2.6.7 (beta) — 2026-11-06
 
 **The 2.6.6 wake rework is withdrawn.** 2.6.6 made plugging in the SD card unstable while on USB. Until the root cause is known, this build uses the 2.6.5 power code with one change:

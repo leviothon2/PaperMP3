@@ -22,7 +22,9 @@ MEMORY
   /* 2.6.0: one 512 KB bank. The other bank holds the previous firmware
    * (SD-card update / rollback, app/fwupdate.c), so an image must never
    * be larger than a bank.                                              */
-  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 512K
+  /* 2.7.0: the bank's last 8 KB page (0x0807E000) holds the settings
+   * log (app/flash_store.c), so the image may use 504 KB.               */
+  FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 504K
   RAM   (xrw) : ORIGIN = 0x20000000, LENGTH = 768K
   SRAM4 (xrw) : ORIGIN = 0x28000000, LENGTH = 16K
 }

@@ -27,6 +27,7 @@ typedef enum {
     PLAYER_ERR_NO_MUSIC,       /* playlist empty / missing / unplayable   */
     PLAYER_ERR_OUTPUT,         /* DAC or I2S clock not working            */
     PLAYER_ERR_BUSY,           /* USB storage or DAC owns the card/audio  */
+    PLAYER_ERR_NO_HEADPHONES,  /* 2.7.0: jack empty - loaded, not playing */
 } player_err_t;
 
 void player_init(void);
@@ -52,6 +53,40 @@ bool     player_shuffled(void);       /* current context is shuffled      */
 uint32_t     player_seq(void);        /* any state/track change           */
 uint32_t     player_track_seq(void);  /* a different track was loaded     */
 player_err_t player_take_error(void); /* last error, cleared on read      */
+
+/* ---- 2.7.0 ------------------------------------------------------------- */
+
+/* Headphone gate (Device settings > Headphone detect): with the jack
+ * empty a track still loads - title, art, position - but stays paused,
+ * and play does nothing until headphones are in. Unplugging pauses.      */
+bool player_output_allowed(void);
+
+/* Queue = the entries of the current list after the playing one.         */
+uint32_t player_queue_count(void);
+bool     player_queue_title(uint32_t n, char *buf, uint32_t len);
+bool     player_jump(uint32_t queue_n);   /* play the n-th upcoming entry */
+
+/* Loop the current song (repeat one); off returns to the Repeat setting
+ * that was active before.                                                */
+void player_set_loop(bool on);
+bool player_loop(void);
+
+/* Remove the playing song from its /Playlists file on the card and move
+ * on to the next one. Only for playlist files.                           */
+bool player_can_remove(void);
+bool player_remove_current(void);
+
+/* Podcasts: the current list is the /Podcasts list. Speed is the global
+ * settings.pod_speed; call player_speed_changed() after changing it.     */
+bool player_is_podcast(void);
+void player_speed_changed(void);
+
+/* Sleep timer. minutes = 0 switches it off. When it runs out the player
+ * fades (settings.timer_fade_s) and pauses - or lets the song finish
+ * first (settings.timer_song_end) - and asks for system sleep.           */
+void    player_timer_set(uint8_t minutes);
+uint8_t player_timer_minutes(void);       /* as set, not remaining; 0 off */
+bool    player_take_sleep_request(void);
 
 /* System sleep (power.c): save + close files / re-open paused.
  * same_card = false when a different SD card is in after the wake.      */

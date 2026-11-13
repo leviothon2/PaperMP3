@@ -18,9 +18,9 @@ STM32CubeProgrammer **does not compile** code. It only loads a finished `.hex`/`
 
 | File | Use |
 |---|---|
-| `eink_mp3_v2.4.4.hex` | flash this (contains the address, safest choice) |
-| `eink_mp3_v2.4.4.bin` | raw image; flash at address `0x08000000` |
-| `eink_mp3_v2.4.4.elf` | same image with debug symbols, for a debugger |
+| `eink_mp3_v2.7.1_beta.hex` | flash this (contains the address, safest choice) |
+| `eink_mp3_v2.7.1_beta.bin` | raw image; flash at address `0x08000000` |
+| `eink_mp3_v2.7.1_beta.elf` | same image with debug symbols, for a debugger |
 | `SHA256SUMS.txt` | checksums |
 
 Go straight to **D. Flashing**.
@@ -67,7 +67,7 @@ Use any of:
 - the **Build** button in the bottom status bar;
 - **F7**.
 
-The output panel ends with the memory summary (`FLASH: ~360 KB`) and creates:
+The output panel ends with the memory summary (`FLASH: ~474 KB`) and creates:
 
 ```
 build\eink_mp3.hex   build\eink_mp3.bin   build\eink_mp3.elf   build\eink_mp3.map
@@ -141,7 +141,7 @@ cmake --build --preset release
 
    Click **Apply** only if you changed something.
 5. Open the **Erasing & programming** tab (left toolbar, second icon):
-   - **File path:** Browse → `build\eink_mp3.hex` (or `release\eink_mp3_v2.4.4.hex`).
+   - **File path:** Browse → `build\eink_mp3.hex` (or `release\eink_mp3_v2.7.1_beta.hex`).
    - Tick **Verify programming** and **Run after programming**.
    - Click **Start Programming**. Expect about 20–40 s with a clone probe at 480 kHz, or 3–6 s with an STLINK-V3.
 6. "File download complete" plus "Verify OK" means it's done. Click **Disconnect**. The e-ink should show **"e.player"**.

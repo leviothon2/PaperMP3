@@ -103,4 +103,8 @@ void diag_note_reset(diag_reset_t kind);
  * if it was abnormal (see diag_abnormal).                                */
 void diag_log_to_sd(void);
 
+/* 2.7.0 (display test dt-0.2.0): double-ECC NMIs taken on the settings page
+ * and acknowledged (see diag.c, app/flash_store.c).                      */
+extern volatile uint32_t g_flash_ecc_nmi;
+
 #endif /* DIAG_H */

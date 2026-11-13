@@ -1,8 +1,14 @@
 /**
  * @file    settings.h
  * @brief   User settings + resume state, stored on the SD card as
- *          /settings.txt (user-transferable; internal flash stays
- *          read-only at runtime - flash_budget.md).
+ *          /settings.txt (user-transferable, editable on a computer).
+ *
+ * 2.7.0: the device settings (everything except the volume and the resume
+ * point) are also kept in internal flash - the last 8 KB page of the
+ * running bank, app/flash_store.c, from the display-test firmware. They
+ * are loaded before the SD card is touched, so the SD bus settings and the
+ * display drive apply from the first mount and survive a missing card.
+ * When settings.txt loads, it wins.
  */
 #ifndef SETTINGS_H
 #define SETTINGS_H
@@ -12,8 +18,9 @@
 
 typedef struct {
     uint8_t  volume;            /* 0..100                                  */
-    uint8_t  contrast;          /* 0..4, e-ink drive bias                  */
-    uint8_t  anim_speed;        /* 0..2: partials per full refresh tier    */
+    uint8_t  contrast;          /* 2.7.0: unused (kept so old files load)  */
+    uint8_t  anim_speed;        /* 0..2: how often a clean (flashing)
+                                   refresh runs: often / normal / rarely   */
     bool     shuffle;
     uint8_t  repeat;            /* 0 off, 1 all, 2 one                     */
     uint8_t  usb_default;       /* 0 ask, 1 MSC, 2 DAC, 3 charge-only      */
@@ -39,7 +46,48 @@ typedef struct {
     uint8_t  menu_refresh;      /* 0 gentle (no-flash menus), 1 classic    */
     /* 2.6.4                                                               */
     bool     no_thermistor;     /* force charging without an NTC           */
+    /* 2.7.0 - display                                                     */
+    uint8_t  drive;             /* 0 fast (InkBoy), 1 classic (OTP)        */
+    uint8_t  ink;               /* fast drive: pulses per pixel, 4..8      */
+    uint8_t  halo;              /* edge clean-up radius: 0 off, 1, 2 px    */
+    uint8_t  highlight;         /* list cursor style, HL_*                 */
+    bool     spi_fast;          /* panel SPI 20 MHz (else 10 MHz)          */
+    /* 2.7.0 - playback                                                    */
+    bool     hp_detect;         /* no playback with the jack empty         */
+    uint8_t  pod_speed;         /* podcast speed index (settings_speed_x100)*/
+    uint8_t  repeat_before_loop;/* repeat value to return to after "loop"  */
+    /* 2.7.0 - sleep timer                                                 */
+    uint8_t  timer_min;         /* last chosen duration, minutes           */
+    uint8_t  timer_fade_s;      /* fade-out: 0, 10, 30 or 60 s             */
+    bool     timer_song_end;    /* let the current song finish first       */
+    /* 2.7.0 - controls                                                    */
+    uint8_t  quick_key;         /* quick menu: 0 both skip keys, 1 hold
+                                   play, 2 either                          */
+    bool     sw1_double;        /* play double-press = back                */
+    bool     nav_on_press;      /* list keys act on press, not release     */
+    uint16_t long_ms;           /* long-press time                         */
+    /* 2.7.0 - SD bus (settings.txt / flash only; see drivers/sdcard.h)    */
+    uint8_t  sd_clock_div;      /* 48 MHz / (2 x div): 1 = 24, 2 = 12 MHz  */
+    bool     sd_4bit;
 } settings_t;
+
+/* List cursor styles (Device settings > Highlight).                       */
+enum { HL_INVERT, HL_BOLD, HL_ARROW, HL_BAR, HL_FRAME, HL_COUNT };
+/* Quick-menu trigger.                                                     */
+enum { QK_SKIPS, QK_HOLD_PLAY, QK_EITHER, QK_COUNT };
+
+/* Podcast speeds, x100 (index = settings.pod_speed).                      */
+#define SETTINGS_SPEED_COUNT 6u
+uint16_t settings_speed_x100(uint8_t idx);
+
+/* Boot, before the SD card: defaults + the flash copy, then the parts
+ * that must apply before the first mount (SD bus, key timing, display
+ * drive).                                                                 */
+void settings_boot(void);
+/* Push the key timing / quick-menu options into the button engine.        */
+void settings_apply_input(void);
+/* Push drive, ink, halo and SPI speed into the panel driver.              */
+void settings_apply_display(void);
 
 /* Mount the SD volume AND treat it as a (possibly) new card: settings are
  * re-read from it and applied (charge rate, contrast, dark mode), the
@@ -47,6 +95,12 @@ typedef struct {
  * UI watches to re-list playlists. Used at boot, card insert and after a
  * USB-storage session (the host may have edited the card).               */
 bool settings_mount(void);
+/* 2.7.0: start the card (up to three tries, each from a reset SDMMC) -
+ * use instead of a bare sdcard_init().                                   */
+bool settings_card_start(void);
+/* One line for the status bar / About screen: why the card is or isn't
+ * usable ("SD fail: IDENTIFY CTIMEOUT", "SD ok, 12 MHz 1-bit (fallback)"). */
+void settings_sd_status(char *buf, unsigned n);
 /* Wake from sleep with the same card: plain f_mount, nothing reloaded.  */
 bool settings_remount_quiet(void);
 void settings_unmount(void);            /* before SD power-off / USB MSC  */

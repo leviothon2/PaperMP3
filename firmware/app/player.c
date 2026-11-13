@@ -26,6 +26,9 @@
 #include "power.h"
 #include "usb_app.h"
 #include "diag.h"
+#include "podcast.h"
+#include "library.h"
+#include "../audio/timestretch.h"
 #include "../audio/decoder.h"
 #include "../audio/dsd.h"
 #include "../audio/audio_pipeline.h"
@@ -72,6 +75,19 @@ static bool           s_gap_skip;           /* ...or the next entry failed:
                                                advance normally then      */
 static bool           s_tags_pending;       /* opened gaplessly: tags/art
                                                still to read              */
+/* 2.7.0                                                                   */
+static bool           s_is_pod;             /* context = /Podcasts list   */
+static uint32_t       s_pod_note_t;         /* last periodic position note */
+static uint8_t        s_timer_min;          /* sleep timer as set, 0 = off */
+static uint32_t       s_timer_end;          /* HAL tick it runs out        */
+static bool           s_timer_wait_eos;     /* ran out: stop after the song */
+static bool           s_sleep_req;
+static int            s_fade_vol = -1;      /* volume the fade has applied */
+static uint32_t       s_fade_t;
+
+static void fade_restore(void);
+static void timer_fire(void);
+static void timer_poll(uint32_t now);
 
 static void changed(bool track)
 {
@@ -81,12 +97,45 @@ static void changed(bool track)
 
 static void set_error(player_err_t e) { s_err = e; s_seq++; }
 
+bool player_output_allowed(void)
+{
+    return !settings_get()->hp_detect || cs43131_headphones_present();
+}
+
+bool player_is_podcast(void) { return s_is_pod && s_state != PLAYER_STOPPED; }
+
+static void context_set(const char *playlist_file)
+{
+    strncpy(s_playlist_file, playlist_file ? playlist_file : "", sizeof s_playlist_file - 1);
+    s_playlist_file[sizeof s_playlist_file - 1] = '\0';
+    s_is_pod = !strcmp(s_playlist_file, POD_LIST_SPEC);
+}
+
+/* Podcast speed: the stretcher exists only while an episode plays at a
+ * speed other than 1.0x (PCM up to 48 kHz); everything else is untouched. */
+static void stretch_setup(void)
+{
+    uint16_t sp = settings_speed_x100(settings_get()->pod_speed);
+    bool want = s_is_pod && s_track_open && !s_is_dsd && sp != 100u &&
+                s_dinfo.sample_rate <= TS_MAX_RATE;
+    if (!want) { ts_end(); return; }
+    if (ts_active()) ts_set_speed(sp);
+    else (void)ts_begin(s_dinfo.sample_rate, sp);
+}
+
+void player_speed_changed(void)
+{
+    if (s_state != PLAYER_STOPPED) stretch_setup();
+    changed(false);
+}
+
 /* ---- track lifecycle ------------------------------------------------------ */
 
 static void close_decoder(void)
 {
     dec_close();
     dsd_close();
+    ts_end();
     s_track_open = false;
 }
 
@@ -100,6 +149,7 @@ static void close_track(void)
 static bool seek_ms(uint32_t ms)
 {
     if (!s_track_open) return false;
+    ts_reset();
     return s_is_dsd ? dsd_seek_ms(ms) : dec_seek_ms(ms);
 }
 
@@ -166,6 +216,9 @@ static void remember(uint32_t track, uint32_t pos_ms)
     cfg->last_pos_ms    = pos_ms;
     cfg->last_shuffle   = s_shuffle;
     settings_save();
+    /* Podcasts keep a position per episode as well.                       */
+    if (s_is_pod && s_track_open && track == s_track_pos)
+        podcast_note(s_path, pos_ms, player_len_ms(), false);
 }
 
 static void remember_position(uint32_t pos_ms) { remember(s_track_pos, pos_ms); }
@@ -202,17 +255,42 @@ static bool load_track(uint32_t pos)
 {
     uint32_t n = playlist_count();
     bool output_failed = false;
+    /* Leaving an episode by skipping: keep where it was.                  */
+    if (s_is_pod && s_track_open && s_state != PLAYER_STOPPED)
+        podcast_note(s_path, player_pos_ms(), player_len_ms(), false);
     for (uint32_t tries = 0; tries < n && tries < 16; tries++) {
         if (open_track(pos, true)) {
+            uint32_t start_ms = 0;
+            if (s_is_pod) {
+                /* Resume the episode where it was left.                    */
+                pod_progress_t pg;
+                podcast_progress(s_path, &pg);
+                if (pg.state == POD_STARTED && seek_ms(pg.pos_ms)) start_ms = pg.pos_ms;
+                stretch_setup();
+                s_pod_note_t = HAL_GetTick();
+            }
+            if (!player_output_allowed()) {
+                /* 2.7.0 headphone gate: loaded and shown, but paused with
+                 * no output; play starts it once headphones are in.       */
+                pipe_stop();
+                s_resume_ms = start_ms;
+                s_state = PLAYER_PAUSED;
+                s_paused_at = HAL_GetTick();
+                remember_position(start_ms);
+                changed(true);
+                set_error(PLAYER_ERR_NO_HEADPHONES);
+                return true;
+            }
             if (reuse_or_start_output()) {
                 s_state = PLAYER_PLAYING;
-                remember_position(0);
+                remember_position(start_ms);
                 changed(true);
                 return true;
             }
             output_failed = true;
             break;                       /* the DAC, not the file, failed */
         }
+        if (s_is_pod) break;             /* never slide to another episode */
         if (++pos >= n) {
             if (settings_get()->repeat == 1) pos = 0;
             else break;
@@ -241,6 +319,7 @@ static bool advance(bool user)
     uint32_t n = playlist_count();
     if (!n) return false;
     settings_t *cfg = settings_get();
+    if (s_is_pod && !user) return false;       /* an episode ends: stop   */
     uint32_t next = s_track_pos + 1;
     if (!user && cfg->repeat == 2) next = s_track_pos;   /* repeat one: EOF only */
     if (next >= n) {
@@ -258,9 +337,7 @@ bool player_play(const char *playlist_file, uint32_t track_pos, bool shuffle)
     player_stop();                       /* old track off before the list */
     settings_t *cfg = settings_get();
     if (!playlist_open(playlist_file)) { set_error(PLAYER_ERR_NO_MUSIC); return false; }
-    strncpy(s_playlist_file, playlist_file ? playlist_file : "",
-            sizeof s_playlist_file - 1);
-    s_playlist_file[sizeof s_playlist_file - 1] = '\0';
+    context_set(playlist_file);
     /* Fresh order per play; the seed and the shuffle flag are saved with
      * the resume point so the same order comes back after a reboot.     */
     s_shuffle = shuffle;
@@ -281,16 +358,17 @@ bool player_resume_last(void)
         cfg->last_track_idx = 0;
         cfg->last_pos_ms = 0;
     }
-    strncpy(s_playlist_file, cfg->last_playlist, sizeof s_playlist_file - 1);
-    s_playlist_file[sizeof s_playlist_file - 1] = '\0';
+    context_set(cfg->last_playlist);
     s_shuffle = cfg->last_shuffle;                   /* same order        */
     playlist_set_shuffle(s_shuffle, cfg->shuffle_seed);
     uint32_t pos = cfg->last_track_idx;
     uint32_t ms  = cfg->last_pos_ms;
     if (pos >= playlist_count()) { pos = 0; ms = 0; }
     if (!load_track(pos)) return false;
-    if (ms && s_track_pos == pos && seek_ms(ms)) {
+    /* An episode has already been put at its own saved position.          */
+    if (!s_is_pod && ms && s_track_pos == pos && seek_ms(ms)) {
         pipe_flush();
+        s_resume_ms = ms;
         remember_position(ms);
     }
     return true;
@@ -305,6 +383,10 @@ void player_toggle_pause(void)
         remember_position(player_pos_ms());
         changed(false);
     } else if (s_state == PLAYER_PAUSED) {
+        if (!player_output_allowed()) {         /* 2.7.0 headphone gate    */
+            set_error(PLAYER_ERR_NO_HEADPHONES);
+            return;
+        }
         if (pipe_mode() == PIPE_IDLE) {
             /* Paused with no output (after wake / long pause).           */
             if (!s_track_open) { player_stop(); return; }
@@ -348,6 +430,7 @@ void player_prev(void)
 void player_stop(void)
 {
     if (s_state != PLAYER_STOPPED) remember_position(player_pos_ms());
+    fade_restore();
     close_track();
     if (s_state != PLAYER_STOPPED) { s_state = PLAYER_STOPPED; changed(false); }
 }
@@ -392,6 +475,11 @@ uint32_t player_pos_ms(void)
     if (s_suspended || !s_track_open) return s_resume_ms;
     uint32_t t = s_is_dsd ? dsd_tell_ms() : dec_tell_ms();
     uint32_t b = pipe_buffered_ms();           /* decoded, not yet heard  */
+    if (ts_active()) {
+        /* Buffered audio is in output time; the episode moves faster.    */
+        b = b * settings_speed_x100(settings_get()->pod_speed) / 100u +
+            ts_pending_in() * 1000u / s_dinfo.sample_rate;
+    }
     return t > b ? t - b : 0;
 }
 
@@ -451,6 +539,21 @@ static bool pump(void)
             if (!n) return true;
             pipe_push_dop(pcm, n);
         }
+    } else if (ts_active()) {
+        /* Podcast at a speed other than 1.0x: decoder -> stretcher -> ring. */
+        for (;;) {
+            if (!pipe_hungry()) break;
+            uint32_t room = pipe_max_input_frames();
+            if (room < 64) break;
+            uint32_t m = ts_pull(pcm, room > 512 ? 512 : room);
+            if (m) { pipe_push_pcm(pcm, m); continue; }
+            uint32_t want = ts_room();
+            if (want > 512) want = 512;
+            if (!want) break;
+            uint32_t n = dec_read(pcm, want);
+            if (!n) return true;                 /* tail < 40 ms dropped  */
+            ts_push(pcm, n);
+        }
     } else {
         for (;;) {
             if (!pipe_hungry()) break;
@@ -480,7 +583,7 @@ static void pump_hook(void)
 static bool gapless_next(void)
 {
     uint32_t n = playlist_count();
-    if (!n) return false;
+    if (!n || s_is_pod || s_timer_wait_eos) return false;
     settings_t *cfg = settings_get();
     uint32_t next = s_track_pos + 1;
     if (cfg->repeat == 2) next = s_track_pos;            /* repeat one     */
@@ -501,6 +604,143 @@ static bool gapless_next(void)
     return true;
 }
 
+/* ---- sleep timer (2.7.0) ---------------------------------------------------- */
+
+static void fade_restore(void)
+{
+    if (s_fade_vol >= 0) cs43131_set_volume(settings_get()->volume);
+    s_fade_vol = -1;
+}
+
+static void timer_fire(void)
+{
+    if (s_state == PLAYER_PLAYING) {
+        pipe_pause(true);                     /* silence before the level  */
+        s_state = PLAYER_PAUSED;              /* comes back up             */
+        s_paused_at = HAL_GetTick();
+        remember_position(player_pos_ms());
+    }
+    fade_restore();
+    s_timer_min = 0;
+    s_timer_wait_eos = false;
+    s_sleep_req = true;
+    changed(false);
+}
+
+static void timer_poll(uint32_t now)
+{
+    if (!s_timer_min) return;
+    if (s_timer_wait_eos) {                   /* waiting for the song's end */
+        if (s_state != PLAYER_PLAYING) timer_fire();   /* paused by hand   */
+        return;
+    }
+    int32_t left = (int32_t)(s_timer_end - now);
+    settings_t *cfg = settings_get();
+    if (s_state != PLAYER_PLAYING) {
+        if (left <= 0) timer_fire();
+        return;
+    }
+    if (cfg->timer_song_end) {
+        if (left <= 0) s_timer_wait_eos = true;   /* handled at end of song */
+        return;
+    }
+    int32_t fade_ms = (int32_t)cfg->timer_fade_s * 1000;
+    if (left > 0 && fade_ms && left < fade_ms && now - s_fade_t >= 200u) {
+        int v = (int)((int32_t)cfg->volume * left / fade_ms);
+        if (v < 1) v = 1;
+        if (v != s_fade_vol) {
+            cs43131_set_volume((uint8_t)v);
+            s_fade_vol = v;
+        }
+        s_fade_t = now;
+    }
+    if (left <= 0) timer_fire();
+}
+
+void player_timer_set(uint8_t minutes)
+{
+    fade_restore();
+    s_timer_min = minutes;
+    s_timer_wait_eos = false;
+    s_timer_end = HAL_GetTick() + (uint32_t)minutes * 60000u;
+    if (minutes) {
+        settings_get()->timer_min = minutes;
+        settings_save();
+    }
+    changed(false);
+}
+
+uint8_t player_timer_minutes(void) { return s_timer_min; }
+
+bool player_take_sleep_request(void)
+{
+    bool r = s_sleep_req;
+    s_sleep_req = false;
+    return r;
+}
+
+/* ---- loop / queue / remove (2.7.0) ------------------------------------------- */
+
+bool player_loop(void) { return settings_get()->repeat == 2; }
+
+void player_set_loop(bool on)
+{
+    settings_t *cfg = settings_get();
+    if (on && cfg->repeat != 2) {
+        cfg->repeat_before_loop = cfg->repeat;
+        cfg->repeat = 2;
+    } else if (!on && cfg->repeat == 2) {
+        cfg->repeat = cfg->repeat_before_loop <= 1 ? cfg->repeat_before_loop : 0;
+    }
+    settings_save();
+    changed(false);
+}
+
+uint32_t player_queue_count(void)
+{
+    uint32_t n = playlist_count();
+    if (s_state == PLAYER_STOPPED || s_track_pos + 1u >= n) return 0;
+    return n - s_track_pos - 1u;
+}
+
+bool player_queue_title(uint32_t q, char *buf, uint32_t len)
+{
+    char path[PL_PATH_MAX];
+    if (q >= player_queue_count() ||
+        !playlist_track(s_track_pos + 1u + q, path, sizeof path)) return false;
+    if (!s_is_pod && library_title_for_path(path, buf, len)) return true;
+    podcast_name(path, buf, len);             /* file name, no extension   */
+    return true;
+}
+
+bool player_jump(uint32_t q)
+{
+    if (q >= player_queue_count()) return false;
+    return load_track(s_track_pos + 1u + q);
+}
+
+bool player_can_remove(void)
+{
+    return s_state != PLAYER_STOPPED && playlist_is_file();
+}
+
+bool player_remove_current(void)
+{
+    if (!player_can_remove()) return false;
+    uint32_t pos = s_track_pos;
+    bool was_playing = (s_state == PLAYER_PLAYING);
+    if (!playlist_remove(pos)) return false;  /* list unchanged, keeps playing */
+    uint32_t n = playlist_count();
+    if (pos >= n) {
+        if (n && settings_get()->repeat == 1) pos = 0;
+        else { stop_at_end(); return true; }  /* it was the last song      */
+    }
+    /* Position `pos` is now the song that came next.                      */
+    if (load_track(pos) && !was_playing && s_state == PLAYER_PLAYING)
+        player_toggle_pause();                /* it was paused: stay paused */
+    return true;
+}
+
 void player_poll(void)
 {
     if (s_in_poll) return;                    /* e-ink idle hook re-entry */
@@ -512,8 +752,15 @@ void player_poll(void)
         now - s_paused_at >= PAUSE_OUTPUT_OFF_MS)
         close_output();
 
+    timer_poll(now);
+
     if (s_state != PLAYER_PLAYING) { s_in_poll = false; return; }
     diag_step(STEP_DECODE);
+
+    if (s_is_pod && now - s_pod_note_t >= 30000u) {
+        s_pod_note_t = now;
+        podcast_note(s_path, player_pos_ms(), player_len_ms(), false);
+    }
 
     /* PLAYING must mean audio is flowing.                                 */
     if (pipe_mode() == PIPE_IDLE || (!s_track_open && !s_gap_wait)) {
@@ -567,7 +814,15 @@ void player_poll(void)
             /* next track queued straight behind this one                  */
         } else if (pipe_fill_frames() == 0) {
             /* Track finished and the ring drained (tail not cut).         */
-            if (!advance(false)) stop_at_end();
+            if (s_is_pod) podcast_note(s_path, 0, player_len_ms(), true);
+            if (s_timer_wait_eos) {
+                /* Sleep timer, "finish the song": the next song is loaded
+                 * so resume continues there, and paused at once.          */
+                if (!advance(false)) stop_at_end();
+                timer_fire();
+            } else if (!advance(false)) {
+                stop_at_end();
+            }
         }
     }
 
@@ -596,11 +851,14 @@ bool player_busy(void)
 void player_power_poll(void)
 {
     /* Codec interrupt: headphone plug/unplug.                            */
-    if (g_codec_irq_pending) {
+    {
+        bool irq = g_codec_irq_pending;
         g_codec_irq_pending = false;
-        cs_hp_event_t ev = cs43131_service_irq_event();
-        if (ev == CS_HP_EVENT_UNPLUG && s_state == PLAYER_PLAYING)
+        cs_hp_event_t ev = cs43131_hp_poll(irq);  /* 2.7.1: edge, level, poll */
+        if (ev == CS_HP_EVENT_UNPLUG && s_state == PLAYER_PLAYING) {
             player_toggle_pause();                /* auto-pause on unplug */
+            if (settings_get()->hp_detect) set_error(PLAYER_ERR_NO_HEADPHONES);
+        }
         if (ev != CS_HP_EVENT_NONE) power_note_activity();
     }
 
@@ -610,12 +868,13 @@ void player_power_poll(void)
         power_note_activity();
         if (!sdcard_present()) {
             player_storage_lost();
+            podcast_card_changed();
             settings_unmount();
             if (!usb_app_storage_owned()) sdcard_deinit();
         } else if (!sdcard_ready() && !usb_app_storage_owned()) {
             /* Never mount while the host owns the card (USB storage):
              * two writers on one FAT volume corrupt it.                  */
-            if (sdcard_init()) settings_mount();
+            if (settings_card_start()) settings_mount();
         }
     }
 }

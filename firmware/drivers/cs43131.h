@@ -63,6 +63,11 @@ bool cs43131_mute(bool on);
 
 /* INT pin service (after the EXTI flag): reads and clears the status.    */
 cs_hp_event_t cs43131_service_irq_event(void);
+/* Main-loop headphone service (2.7.1). irq = the EXTI flag was set. Also
+ * serves INT while the pin is held low (missed edge), re-reads the pin's
+ * debounced level every 500 ms, and returns changes found elsewhere
+ * (e.g. an unplug during system sleep, picked up by cs43131_wake()).     */
+cs_hp_event_t cs43131_hp_poll(bool irq);
 bool cs43131_headphones_present(void);
 
 /* Raw access (used by usb_app for UAC2 volume passthrough). */
