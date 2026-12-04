@@ -77,7 +77,9 @@ const btn_timing_t *buttons_timing(void);
 void buttons_init(void);
 void buttons_tick_1ms(void);                 /* call from SysTick           */
 bool buttons_get_event(btn_event_t *ev);     /* pop from event FIFO         */
-bool buttons_any_pressed(void);              /* raw, for sleep gating       */
+bool buttons_any_pressed(void);
+/* 2.8.0: no key activity at all - safe to stop the 1 ms sampler.        */
+bool buttons_idle(void);              /* raw, for sleep gating       */
 
 /* After a wake from system sleep: drop queued events and ignore every
  * button until it has been seen released, so the press that woke the

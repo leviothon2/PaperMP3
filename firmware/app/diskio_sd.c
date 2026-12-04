@@ -5,6 +5,7 @@
 #include "ff.h"
 #include "diskio.h"
 #include "../drivers/sdcard.h"
+#include "power.h"
 #include "stm32u5xx_hal.h"
 
 DSTATUS disk_status(BYTE pdrv)
@@ -23,14 +24,18 @@ DSTATUS disk_initialize(BYTE pdrv)
 DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
 {
     if (pdrv != 0) return RES_PARERR;
-    return sdcard_read(buff, (uint32_t)sector, count) ? RES_OK : RES_ERROR;
+    if (sdcard_read(buff, (uint32_t)sector, count)) return RES_OK;
+    power_sd_error();                           /* 2.8.0-powerlab          */
+    return RES_ERROR;
 }
 
 #if FF_FS_READONLY == 0
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
 {
     if (pdrv != 0) return RES_PARERR;
-    return sdcard_write(buff, (uint32_t)sector, count) ? RES_OK : RES_ERROR;
+    if (sdcard_write(buff, (uint32_t)sector, count)) return RES_OK;
+    power_sd_error();                           /* 2.8.0-powerlab          */
+    return RES_ERROR;
 }
 #endif
 

@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 R=../..
 mkdir -p out && rm -f out/*.raw out/*.png
 gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation \
-    -DFW_VERSION='"2.7.0"' -DFW_CHANNEL='"beta"' \
+    -DFW_VERSION='"2.8.0-powerlab"' -DFW_CHANNEL='"test"' \
     -Istub -I$R -I$R/Core/Inc -I$R/drivers -I$R/app -I$R/audio -I$R/assets \
     -I$R/third_party/fatfs \
     sim.c $R/app/ui.c $R/drivers/gfx.c $R/assets/font_ui*.c $R/audio/eq.c -lm -o ui_sim

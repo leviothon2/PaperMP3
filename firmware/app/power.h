@@ -69,6 +69,29 @@ void power_request_sleep(void);
  * rail (music playing, USB storage / DAC). Paused playback is kept.      */
 void power_panel_service(void);
 
+/* ---- 2.8.0-powerlab (powerlab.h) -------------------------------------- */
+/* End of every main-loop lap instead of a bare WFI: light sleep (Stop 2)
+ * when nothing is going on and the feature is on, else WFI.              */
+void power_idle(void);
+/* Main loop (step 5): PWM lease, HSI48, clock speed, codec standby.      */
+void power_service(void);
+/* After npm1300_init(): BUCK1 forced PWM on, state known.                */
+void power_pwm_init(void);
+/* BUCK1 forced-PWM votes. ON is applied before returning (call it before
+ * the load step); OFF is applied 50 ms later by power_service().         */
+#define PWMV_PANEL  (1u << 0)           /* panel boosters running          */
+#define PWMV_AUDIO  (1u << 1)           /* DAC output running              */
+#define PWMV_CODEC  (1u << 2)           /* codec HP power-up (500 ms hold) */
+#define PWMV_CLOCK  (1u << 3)           /* CPU clock switch in progress    */
+#define PWMV_USB    (1u << 4)           /* USB storage / DAC               */
+void power_pwm_vote(uint32_t bit, bool on);
+/* HSI48 (SDMMC + USB kernel clock) on now, and kept on for a while.      */
+void power_hsi48_use(void);
+/* Before a stream starts: codec crystal + CLKOUT back if in standby.     */
+bool power_audio_clocks_ensure(void);
+/* diskio: an SD read/write failed (quarantines HSI48 gating if on).      */
+void power_sd_error(void);
+
 /* Inactivity timeout options (index stored in settings.sleep_timeout).   */
 #define POWER_TIMEOUT_COUNT   6u        /* 2, 5, 10, 30 min, 1 h, never */
 #define POWER_TIMEOUT_DEFAULT 2u        /* 10 min                        */

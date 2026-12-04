@@ -11,8 +11,8 @@
 
 cmake_minimum_required(VERSION 3.22)
 project(eink_mp3 C ASM)
-set(FW_VERSION "2.7.1")
-set(FW_CHANNEL "beta")
+set(FW_VERSION "2.8.0-powerlab")
+set(FW_CHANNEL "test")
 
 set(CMAKE_C_STANDARD 11)
 if(NOT CMAKE_BUILD_TYPE)
@@ -80,6 +80,7 @@ add_executable(${PROJECT_NAME}
     app/fwupdate.c
     app/flash_store.c
     app/podcast.c
+    app/powerlab.c
     # assets
     assets/font_ui11.c
     assets/font_ui14.c

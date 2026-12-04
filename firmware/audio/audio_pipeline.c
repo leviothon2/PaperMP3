@@ -7,6 +7,7 @@
 #include "eq.h"
 #include "../drivers/sai_audio.h"
 #include "../drivers/cs43131.h"
+#include "../app/power.h"
 
 #include "stm32u5xx_hal.h"
 #include <string.h>
@@ -110,6 +111,7 @@ bool pipe_start_pcm(uint32_t src_rate)
 
     uint32_t hw = resampler_target_rate(src_rate, false);
     reset_ring();
+    (void)power_audio_clocks_ensure();          /* 2.8.0: codec standby     */
     if (!cs43131_start_pcm(hw)) {
         uint32_t hw44 = resampler_target_rate(src_rate, true);
         if (hw44 == hw || !cs43131_start_pcm(hw44)) return false;
@@ -140,6 +142,7 @@ bool pipe_start_dop(dsd_rate_t rate)
     s_rs_num = s_rs_den = 1;
     s_out_rate = (rate == DSD_128) ? 352800 : 176400;
     reset_ring();
+    (void)power_audio_clocks_ensure();          /* 2.8.0: codec standby     */
     if (!cs43131_start_dop(rate == DSD_128 ? CS_DSD_128 : CS_DSD_64))
         return false;
     s_mode = PIPE_DOP;

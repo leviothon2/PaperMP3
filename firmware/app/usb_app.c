@@ -94,6 +94,7 @@ static void usb_phy_enable(void)
     g.Pin       = USB_DM_PIN | USB_DP_PIN;
     HAL_GPIO_Init(GPIOA, &g);
 
+    power_hsi48_use();                      /* 2.8.0: USB kernel clock    */
     __HAL_RCC_USB_OTG_FS_CLK_ENABLE();
     HAL_NVIC_SetPriority(OTG_FS_IRQn, 6, 0);
     HAL_NVIC_EnableIRQ(OTG_FS_IRQn);

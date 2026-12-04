@@ -48,6 +48,7 @@ const char *esp_err_to_name(esp_err_t code)
 
 static volatile uint32_t s_timer_hi;
 static bool s_timer_ok;
+static int64_t s_timer_base;             /* 2.8.0: time carried over a retime */
 
 void port_timer_init(void)
 {
@@ -86,8 +87,30 @@ int64_t esp_timer_get_time(void)
     uint32_t lo = TIM2->CNT;
     /* Overflow happened but its interrupt hasn't run yet (IRQs masked). */
     if ((TIM2->SR & TIM_SR_UIF) && lo < 0x80000000u) hi++;
+    int64_t t = s_timer_base + (((int64_t)hi << 32) | lo);
     __set_PRIMASK(primask);
-    return ((int64_t)hi << 32) | lo;
+    return t;
+}
+
+/* 2.8.0-powerlab: the CPU clock changed (clock.h). TIM2 counts PCLK1, so
+ * its prescaler is recomputed; the count restarts from 0 and the time so
+ * far moves into the base, so esp_timer_get_time() stays continuous.     */
+void port_timer_retime(void);
+void port_timer_retime(void)
+{
+    if (!s_timer_ok) return;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    int64_t now = esp_timer_get_time();
+    TIM2->CR1  = 0;
+    TIM2->PSC  = HAL_RCC_GetPCLK1Freq() / 1000000u - 1u;
+    TIM2->CNT  = 0;
+    TIM2->EGR  = TIM_EGR_UG;
+    TIM2->SR   = 0;
+    s_timer_hi = 0;
+    s_timer_base = now;
+    TIM2->CR1  = TIM_CR1_CEN;
+    __set_PRIMASK(primask);
 }
 
 /* ---- delay ----------------------------------------------------------------- */
@@ -95,11 +118,25 @@ int64_t esp_timer_get_time(void)
 static void (*s_idle_hook)(void);
 void port_set_idle_hook(void (*hook)(void)) { s_idle_hook = hook; }
 
+/* 2.8.0-powerlab: WFI between polls when the "sleep in waits" feature is
+ * on (app/power.c overrides this weak default). The 2.4.1 fault that led
+ * to the no-WFI rule was the flash being powered down in Sleep, which
+ * power_early_init() has turned off since 2.4.1. Only in thread mode with
+ * interrupts enabled, so SysTick (1 ms) always ends the WFI.             */
+__attribute__((weak)) bool port_idle_wfi(void) { return false; }
+
+void port_wfi_if_allowed(void)
+{
+    if (__get_PRIMASK() == 0u && (__get_IPSR() & 0x1FFu) == 0u && port_idle_wfi())
+        __WFI();
+}
+
 void port_delay_ms(uint32_t ms)
 {
     uint32_t t0 = HAL_GetTick();
     while (HAL_GetTick() - t0 < ms) {
         if (s_idle_hook) s_idle_hook();
+        if (HAL_GetTick() - t0 < ms) port_wfi_if_allowed();
     }
 }
 

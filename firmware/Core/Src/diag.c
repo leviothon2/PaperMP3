@@ -113,6 +113,7 @@ bool diag_abnormal(void)
     case DIAG_RESET_BROWNOUT:
     case DIAG_RESET_PIN:
     case DIAG_RESET_WATCHDOG:
+    case DIAG_RESET_HANG:
         return true;
     default:
         return false;
@@ -150,6 +151,16 @@ static const char *const k_steps[STEP_COUNT] = {
     [STEP_EINK_FULL_WAIT]   = "full waveform",
     [STEP_EINK_PART_WAIT]   = "partial waveform",
     [STEP_SD_LOG]           = "crash-log write",
+    [STEP_PL_LSLEEP]        = "light sleep entry",
+    [STEP_PL_STOP2]         = "light sleep (Stop 2)",
+    [STEP_PL_WAKE]          = "light sleep wake",
+    [STEP_PL_CLOCK]         = "clock switch",
+    [STEP_PL_PWM]           = "buck1 pwm change",
+    [STEP_PL_HSI48]         = "hsi48 on/off",
+    [STEP_PL_CODEC_STBY]    = "codec standby",
+    [STEP_PL_CODEC_WAKE]    = "codec crystal start",
+    [STEP_PL_EINK_DMA]      = "panel dma upload",
+    [STEP_PL_LOG]           = "powerlab log write",
 };
 
 const char *diag_step_name(diag_step_t s)
@@ -177,6 +188,7 @@ void diag_summary(char *buf, int len)
     case DIAG_RESET_BROWNOUT: snprintf(buf, len, "Brownout (1.8V dip)"); break;
     case DIAG_RESET_PIN:      snprintf(buf, len, "Reset pin (NRST)");    break;
     case DIAG_RESET_WATCHDOG: snprintf(buf, len, "Watchdog");            break;
+    case DIAG_RESET_HANG:     snprintf(buf, len, "Hang (reset by keys)"); break;
     case DIAG_RESET_CHORD:    snprintf(buf, len, "Button reset");        break;
     case DIAG_RESET_DFU:      snprintf(buf, len, "After USB update");    break;
     case DIAG_RESET_SOFTWARE: snprintf(buf, len, "Software restart");    break;
@@ -289,6 +301,8 @@ __attribute__((naked)) void NMI_Handler(void)
  *  - the file is rotated to crashlog.old above 32 KB.                    */
 #define LOG_ROTATE_BYTES  (32u * 1024u)
 
+__attribute__((weak)) int diag_extra_text(char *buf, int n) { (void)buf; (void)n; return 0; }
+
 void diag_log_to_sd(void)
 {
     if (!diag_abnormal() || s_logged == s_info.boot_count) return;
@@ -301,14 +315,14 @@ void diag_log_to_sd(void)
         return;
     }
 
-    static char line[400];
+    static char line[1024];
     char sum[40];
     diag_summary(sum, sizeof sum);
     const diag_info_t *d = &s_info;
     int n = snprintf(line, sizeof line,
         "boot %lu: %s | step=%s pc=%08lX lr=%08lX cfsr=%08lX hfsr=%08lX "
         "addr=%08lX up=%lums csr=%08lX exc=%lu xpsr=%08lX excret=%08lX "
-        "sp=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r12=%08lX fw=%s\n",
+        "sp=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r12=%08lX fw=%s",
         (unsigned long)d->boot_count, sum, diag_step_name(d->step),
         (unsigned long)d->pc, (unsigned long)d->lr, (unsigned long)d->cfsr,
         (unsigned long)d->hfsr, (unsigned long)d->addr,
@@ -318,7 +332,11 @@ void diag_log_to_sd(void)
         (unsigned long)d->r0, (unsigned long)d->r1, (unsigned long)d->r2,
         (unsigned long)d->r3, (unsigned long)d->r12, FW_VERSION);
     if (n <= 0) return;
-    if (n >= (int)sizeof line) n = (int)sizeof line - 1;
+    if (n >= (int)sizeof line - 2) n = (int)sizeof line - 2;
+    /* 2.8.0-powerlab: active features + the last power events.            */
+    n += diag_extra_text(line + n, (int)sizeof line - 2 - n);
+    line[n++] = '\n';
+    line[n] = '\0';
 
     uint32_t prev_step = g_diag_step;
     diag_step(STEP_SD_LOG);

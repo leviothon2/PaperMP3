@@ -40,6 +40,7 @@
 #include "../../app/library.h"
 #include "../../app/fwupdate.h"
 #include "../../app/podcast.h"
+#include "../../app/powerlab.h"
 
 void SystemClock_Config(void);
 
@@ -99,12 +100,14 @@ int main(void)
     buttons_init();
     i2c_bus_init();
     settings_boot();                /* defaults + flash copy (no SD yet)  */
+    pl_boot();                      /* 2.8.0: last run's power events,
+                                       quarantine of a feature that crashed */
 
     /* PMIC first: charging must work even if everything else fails.     */
     (void)npm1300_init(BATT_CHARGE_MA_DEFAULT, BATT_VTERM_MV);
     /* MCU rail in forced PWM while awake: BOR is only ~100 mV below 1.8 V
      * and load steps (SD, codec, USB) must not dip it.                   */
-    (void)npm1300_buck1_pwm(true);
+    power_pwm_init();
     HAL_Delay(PWR_3V3_SETTLE_MS);   /* BUCK2 may just have been enabled   */
     /* Display test rule: the VBUS input limit is raised from the PMIC's
      * 100 mA start-up value before the panel boosts for the first time
@@ -115,10 +118,10 @@ int main(void)
     }
 
     eink_init();
-    /* This start follows a CPU fault, brownout, watchdog or Error_Handler
-     * reset (not a debugger / NRST reset): stay on the factory waveforms. */
+    /* 2.8.0: no factory-waveform fallback after a fault any more; the
+     * reset is logged (crashlog.txt) and a power-lab feature it happened
+     * in is quarantined by pl_boot().                                    */
     bool after_fault = diag_abnormal() && diag_info()->kind != DIAG_RESET_PIN;
-    if (after_fault) eink_safe_classic(true);
     ui_splash();                    /* logo while the rest comes up       */
 
     /* Codec: starts XTAL and CLKOUT - required before any SAI use.      */
@@ -168,6 +171,8 @@ int main(void)
         fuelgauge_poll();
         library_service();
         power_panel_service();      /* panel fault -> rail cycle if free  */
+        power_service();            /* 2.8.0: clock, PWM, HSI48, codec    */
+        pl_poll();                  /* 2.8.0: /powerlab.log, .csv         */
 
         /* 6. Inactivity -> white screen, rail off, Stop 2 (returns on
          *    wake with the previous screen redrawn).                     */
@@ -175,9 +180,10 @@ int main(void)
         power_poll();
 
         /* Sleep until the next interrupt (SysTick at worst: 1 ms) - unless
-         * the decoder is hungry or the panel still has scans to deliver.  */
+         * the decoder is hungry or the panel still has scans to deliver.
+         * 2.8.0: or Stop 2 until a key / event / heartbeat when idle.     */
         if (!player_busy() && !eink_settling())
-            __WFI();
+            power_idle();
     }
 }
 

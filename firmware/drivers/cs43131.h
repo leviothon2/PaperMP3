@@ -55,6 +55,14 @@ bool cs43131_running(void);                    /* HP amp powered           */
  * sleep entry still wakes the player).                                   */
 cs_hp_event_t cs43131_sleep(void);
 bool cs43131_wake(void);                       /* XTAL + CLKOUT back on    */
+/* 2.8.0: crystal + CLKOUT off while awake (DAC off, HP detect stays on,
+ * plug and unplug both reported). cs43131_wake() undoes it.              */
+bool cs43131_standby(void);
+bool cs43131_clocks_on(void);                  /* crystal + CLKOUT running */
+/* 2.8.0: class-H high-voltage mode (HV_EN) for >= 600 ohm headphones;
+ * applied at the next HP power-up.                                       */
+void cs43131_set_hv(bool on);
+bool cs43131_hv(void);
 
 /* Volume 0..100 -> 0 dB .. -63.5 dB in the DAC's 0.5 dB steps (plus mute
  * at 0). Applied to both channels via the VOL_BEQA linkage.              */

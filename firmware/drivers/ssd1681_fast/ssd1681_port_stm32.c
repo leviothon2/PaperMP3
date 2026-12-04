@@ -19,7 +19,9 @@
  */
 #include "ssd1681_port.h"
 #include "board.h"
+#include "diag.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 #include "stm32u5xx_hal.h"
 
 static SPI_HandleTypeDef s_spi;
@@ -80,6 +82,10 @@ bool ssd1681_port_busy_wait(uint32_t timeout_ms, int64_t *rise_us, int64_t *fall
             __enable_irq();
         }
         if (esp_timer_get_time() >= deadline) break;
+        /* 2.8.0-powerlab: sleep until the BUSY edge (EXTI1, both edges)
+         * or the next SysTick. Only once the rise is seen: before it, the
+         * polled backup above is what catches a missed edge.             */
+        if (s_rise && !s_done) port_wfi_if_allowed();
     }
     __disable_irq();
     s_armed = false;
@@ -228,6 +234,77 @@ void ssd1681_port_rst(int level)
     HAL_GPIO_WritePin(EINK_RES_PORT, EINK_RES_PIN, level ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
+/* ---- 2.8.0-powerlab: frame uploads by GPDMA ------------------------------------- *
+ * Uploads of DMA_MIN_BYTES or more (the 5000-byte RAM planes) go out on
+ * GPDMA1 channel 1 (channel 0 is the SAI) while the CPU sleeps; commands
+ * and short parameter blocks stay polled. Completion is the SPI end-of-
+ * transfer interrupt (HAL_SPI_TxCpltCallback). A timeout or DMA error
+ * aborts the transfer, reports a fault to the driver (which recovers the
+ * panel as for any SPI error) and turns DMA off until the next boot.     */
+#define DMA_MIN_BYTES  64u
+
+static DMA_HandleTypeDef s_spidma;
+static bool              s_dma_inited, s_dma_broken;
+static volatile bool     s_dma_done, s_dma_err;
+
+__attribute__((weak)) bool ssd1681_port_dma_allowed(void) { return false; }
+__attribute__((weak)) void ssd1681_port_dma_report(bool ok) { (void)ok; }
+
+void GPDMA1_Channel1_IRQHandler(void) { HAL_DMA_IRQHandler(&s_spidma); }
+void SPI1_IRQHandler(void)            { HAL_SPI_IRQHandler(&s_spi); }
+
+void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *h) { if (h == &s_spi) s_dma_done = true; }
+void HAL_SPI_ErrorCallback(SPI_HandleTypeDef *h)  { if (h == &s_spi) { s_dma_err = true; s_dma_done = true; } }
+
+static bool spi_dma_init(void)
+{
+    if (s_dma_inited) return true;
+    __HAL_RCC_GPDMA1_CLK_ENABLE();
+    s_spidma.Instance                   = GPDMA1_Channel1;
+    s_spidma.Init.Request               = GPDMA1_REQUEST_SPI1_TX;
+    s_spidma.Init.BlkHWRequest          = DMA_BREQ_SINGLE_BURST;
+    s_spidma.Init.Direction             = DMA_MEMORY_TO_PERIPH;
+    s_spidma.Init.SrcInc                = DMA_SINC_INCREMENTED;
+    s_spidma.Init.DestInc               = DMA_DINC_FIXED;
+    s_spidma.Init.SrcDataWidth          = DMA_SRC_DATAWIDTH_BYTE;
+    s_spidma.Init.DestDataWidth         = DMA_DEST_DATAWIDTH_BYTE;
+    s_spidma.Init.Priority              = DMA_LOW_PRIORITY_HIGH_WEIGHT;
+    s_spidma.Init.SrcBurstLength        = 1;
+    s_spidma.Init.DestBurstLength       = 1;
+    s_spidma.Init.TransferAllocatedPort = DMA_SRC_ALLOCATED_PORT0 | DMA_DEST_ALLOCATED_PORT1;
+    s_spidma.Init.TransferEventMode     = DMA_TCEM_BLOCK_TRANSFER;
+    s_spidma.Init.Mode                  = DMA_NORMAL;
+    if (HAL_DMA_Init(&s_spidma) != HAL_OK) return false;
+    /* Below the SAI DMA (5): audio first.                                 */
+    HAL_NVIC_SetPriority(GPDMA1_Channel1_IRQn, 6, 0);
+    HAL_NVIC_EnableIRQ(GPDMA1_Channel1_IRQn);
+    HAL_NVIC_SetPriority(SPI1_IRQn, 6, 0);
+    HAL_NVIC_EnableIRQ(SPI1_IRQn);
+    s_dma_inited = true;
+    return true;
+}
+
+static esp_err_t spi_send_dma(const uint8_t *bytes, uint16_t n)
+{
+    __HAL_LINKDMA(&s_spi, hdmatx, s_spidma);
+    s_dma_done = s_dma_err = false;
+    uint32_t step = g_diag_step;
+    diag_step(STEP_PL_EINK_DMA);
+    if (HAL_SPI_Transmit_DMA(&s_spi, bytes, n) != HAL_OK) {
+        g_diag_step = step;
+        return ESP_FAIL;
+    }
+    /* n bytes at >= 5 MHz take < 1 ms per 600 bytes; 20 ms + 1 ms/600 B. */
+    uint32_t t0 = HAL_GetTick(), limit = 20u + n / 600u;
+    while (!s_dma_done && HAL_GetTick() - t0 <= limit) port_wfi_if_allowed();
+    g_diag_step = step;
+    if (!s_dma_done || s_dma_err) {
+        (void)HAL_SPI_Abort(&s_spi);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 esp_err_t ssd1681_port_write(bool data, const uint8_t *bytes, size_t length, unsigned hz)
 {
     if (!s_powered) return ESP_ERR_INVALID_STATE;
@@ -236,9 +313,17 @@ esp_err_t ssd1681_port_write(bool data, const uint8_t *bytes, size_t length, uns
     HAL_GPIO_WritePin(EINK_DC_PORT, EINK_DC_PIN, data ? GPIO_PIN_SET : GPIO_PIN_RESET);
     HAL_GPIO_WritePin(EINK_CS_PORT, EINK_CS_PIN, GPIO_PIN_RESET);
     esp_err_t err = ESP_OK;
+    bool dma = length >= DMA_MIN_BYTES && !s_dma_broken && ssd1681_port_dma_allowed() &&
+               spi_dma_init();
     while (length && err == ESP_OK) {
         uint16_t n = length > 0xFFFFu ? 0xFFFFu : (uint16_t)length;
-        if (HAL_SPI_Transmit(&s_spi, (uint8_t *)bytes, n, 1000) != HAL_OK) err = ESP_FAIL;
+        if (dma) {
+            err = spi_send_dma(bytes, n);
+            if (err != ESP_OK) s_dma_broken = true;     /* polled from now on */
+            ssd1681_port_dma_report(err == ESP_OK);
+        } else if (HAL_SPI_Transmit(&s_spi, (uint8_t *)bytes, n, 1000) != HAL_OK) {
+            err = ESP_FAIL;
+        }
         bytes += n;
         length -= n;
     }

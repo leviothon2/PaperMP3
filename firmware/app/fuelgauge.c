@@ -4,10 +4,16 @@
  */
 #include "fuelgauge.h"
 #include "../drivers/npm1300.h"
+#include "powerlab.h"
 #include "stm32u5xx_hal.h"
 
 #define FG_MAGIC          0xF6A70000u      /* BKP2R high half              */
-#define FG_PERIOD_MS      1000u
+/* 2.8.0: sample period from the Power lab (1/5/10/30 s, 30 s default).
+ * Each sample is one ADC conversion and two I2C transfers (~2 ms awake);
+ * the time spent in light sleep since the previous sample is counted at
+ * LSLEEP_UA instead of the sampled (awake) current.                      */
+#define FG_PERIOD_MS      pl_batt_poll_ms()
+#define LSLEEP_UA         600              /* model: light-sleep battery drain */
 #define FG_SAVE_MS        60000u
 #define R_INTERNAL_MOHM   150              /* NP-BJ1-class cell + contacts */
 #define SLEEP_UA          120              /* assumed Stop 2 battery drain */
@@ -19,6 +25,7 @@ static uint32_t s_cap_uah;
 static int64_t  s_rem_uas;                 /* remaining charge, uA*s       */
 static uint32_t s_last_t, s_last_save;
 static uint32_t s_sleep_rtc;               /* RTC seconds at sleep entry   */
+static uint32_t s_ls_seen;                 /* pl_lsleep_total_ms() then    */
 
 /* ---- persistence (RTC backup registers, keep through resets) ----------- */
 
@@ -129,13 +136,17 @@ void fuelgauge_poll(void)
     uint16_t mv;
     int32_t  ma_x10;
     if (!npm1300_fg_sample(&mv, &ma_x10)) return;
+    uint32_t ls_now = pl_lsleep_total_ms();
     if (mv < 2500 || mv > 4500) { s_valid = false; return; }   /* no cell */
 
     if (!s_valid) {
         set_from_ocv(mv, ma_x10);
     } else {
         /* integrate: mA x10 * ms -> uA*s = ma_x10 * 100 * dt / 1000      */
-        s_rem_uas += (int64_t)ma_x10 * (int64_t)dt / 10;
+        uint32_t ls = pl_lsleep_total_ms() - s_ls_seen;
+        if (ls > dt) ls = dt;
+        s_rem_uas += (int64_t)ma_x10 * (int64_t)(dt - ls) / 10;
+        s_rem_uas -= (int64_t)LSLEEP_UA * (int64_t)ls / 1000;
         uint8_t st = 0;
         if (npm1300_charge_status(&st) && (st & 0x02u))        /* complete */
             s_rem_uas = (int64_t)s_cap_uah * 3600;
@@ -145,6 +156,7 @@ void fuelgauge_poll(void)
         }
         clamp();
     }
+    s_ls_seen = ls_now;
     if (now - s_last_save >= FG_SAVE_MS) { s_last_save = now; bkp_save(); }
 }
 

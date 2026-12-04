@@ -35,3 +35,9 @@ gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
 gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -include stdlib.h \
     -Istub_codec -I$R/drivers test_hpdetect.c $R/drivers/cs43131.c -o host_test_hpdetect
 ./host_test_hpdetect
+# 5. power lab (2.8.0): feature mask, quarantine after a crash in each feature's step, the flight
+#    recorder across a reset, the crash-log text and the /powerlab.csv + .log writers.
+gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -DFW_VERSION='"test"' \
+    -Istub_pl -I$R/app -I$R/Core/Inc -I$R/drivers -I$R/audio test_powerlab.c $R/app/powerlab.c \
+    -o host_test_powerlab
+./host_test_powerlab

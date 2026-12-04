@@ -2,10 +2,11 @@
  * against the fake SSD1681 in host_port.c. The real gfx.c draws the frames.
  *
  * Checks, after every settled refresh, that each pixel's last drive matches the framebuffer:
- *   boot screen (OTP), first fast session, cursor-style updates, a target that changes mid-burst,
- *   the USB guard (fast -> classic -> fast), system sleep / wake, the classic drive with panel idle
- *   sleep, session renewal at the driver's activation limit, a panel fault and its recovery,
- *   and that the OTP-programming command 0x30 is never sent. */
+ *   boot screen (2.8.0: the register clean refresh), cursor-style updates, a target that changes
+ *   mid-burst, system sleep / wake, session renewal at the driver's activation limit, a panel
+ *   fault and its recovery (2.8.0: without the factory waveforms), the short booster tail after a
+ *   lone update and the power hook (2.8.0-powerlab), and that the OTP-programming command 0x30 is
+ *   never sent. */
 #include "eink.h"
 #include "gfx.h"
 #include "diag.h"
@@ -53,30 +54,40 @@ static void settle(void)
 static unsigned hook_n;
 static void hook(void) { hook_n++; }
 
+/* 2.8.0: power hook - must be balanced and must report "on" before any scan.                    */
+static int power_on_n, power_off_n, power_state;
+static void power_hook(bool analog)
+{
+    CHECK(analog != power_state, "power hook repeated state %d", analog);
+    power_state = analog;
+    if (analog) power_on_n++; else power_off_n++;
+}
+
 int main(void)
 {
     host_verbose = getenv("V") != NULL;
     eink_set_idle_hook(hook);
+    eink_set_power_hook(power_hook);
     eink_init();
     CHECK(!eink_failed(), "init");
 
-    /* boot screen: factory waveform */
+    /* boot screen: 2.8.0 = the register clean refresh, which starts the session */
     screen(0);
     unsigned c0 = host_ncmds;
     eink_boot_screen();
     CHECK(mismatches() == 0, "boot screen: %d", mismatches());
     int lut = 0; for (unsigned i = c0; i < host_ncmds; i++) lut += host_cmds[i] == 0x32;
-    CHECK(lut == 0, "boot screen loaded a register LUT");
+    CHECK(lut > 0, "boot screen did not load the register LUT");
     CHECK(hook_n > 0, "idle hook not called during a refresh");
+    CHECK(eink_stats()->sessions == 1, "sessions %u", (unsigned)eink_stats()->sessions);
+    CHECK(power_on_n == 1 && power_state == 0, "power hook around the clean refresh");
 
-    /* first menu: shown at once with an OTP partial, fast session starts from the main loop */
+    /* first menu: a scan burst in the running session */
     screen(1);
     eink_refresh_partial();
-    CHECK(mismatches() == 0, "first partial: %d", mismatches());
-    CHECK(eink_settling(), "session start not pending");
+    CHECK(power_state == 1, "power hook not on before the first scan");
     settle();
-    CHECK(eink_stats()->sessions == 1, "sessions %u", (unsigned)eink_stats()->sessions);
-    CHECK(mismatches() == 0, "after session start: %d", mismatches());
+    CHECK(mismatches() == 0, "first partial: %d", mismatches());
 
     /* cursor steps: each a burst */
     for (int n = 2; n < 12; n++) {
@@ -109,36 +120,38 @@ int main(void)
     CHECK(host_activations - a1 <= 7, "ink 5 took %u scans", host_activations - a1);
     eink_set_ink(8);
 
-    /* USB guard: mid-burst switch to the factory waveforms and back */
-    screen(30); eink_refresh_partial(); eink_service();
-    eink_force_classic(true);
-    CHECK(!eink_fast_active(), "guard");
-    screen(31);
-    c0 = host_ncmds;
-    eink_refresh_partial_clean();
-    CHECK(mismatches() == 0, "classic under guard: %d", mismatches());
-    screen(32); eink_refresh_partial();
-    CHECK(mismatches() == 0, "classic partial: %d", mismatches());
-    screen(33); eink_refresh_full();
-    CHECK(mismatches() == 0, "classic full: %d", mismatches());
-    lut = 0; for (unsigned i = c0; i < host_ncmds; i++) lut += host_cmds[i] == 0x32;
-    CHECK(lut == 0, "register LUT loaded while the USB guard was on");
-    eink_force_classic(false);
-    screen(34); eink_refresh_partial();
-    CHECK(mismatches() == 0, "back to fast, first frame: %d", mismatches());
-    settle();
-    CHECK(mismatches() == 0, "back to fast: %d", mismatches());
-    CHECK(eink_stats()->sessions == 2, "sessions after guard %u", (unsigned)eink_stats()->sessions);
+    /* 2.8.0-powerlab: boosters off 150 ms after a lone update (short tail on), 750 ms otherwise */
+    eink_set_short_tail(true);
+    screen(30); eink_next_update_short(); eink_refresh_partial();
+    while (eink_service()) host_now += 1000;
+    CHECK(eink_analog_on() && power_state == 1, "boosters off before the tail");
+    host_now += 160000; eink_service();
+    CHECK(!eink_analog_on() && power_state == 0, "short tail: boosters still on after 160 ms");
+    screen(31); eink_refresh_partial();
+    while (eink_service()) host_now += 1000;
+    host_now += 160000; eink_service();
+    CHECK(eink_analog_on(), "normal tail ended after 160 ms");
+    host_now += 700000; eink_service();
+    CHECK(!eink_analog_on() && power_state == 0, "normal tail: boosters still on after 860 ms");
+    eink_set_short_tail(false);
+    screen(32); eink_next_update_short(); eink_refresh_partial();
+    while (eink_service()) host_now += 1000;
+    host_now += 160000; eink_service();
+    CHECK(eink_analog_on(), "short tail used while switched off");
+    host_now += 700000; eink_service();
+    CHECK(mismatches() == 0, "tail tests image: %d", mismatches());
+    CHECK(eink_stats()->sessions == 1, "sessions %u", (unsigned)eink_stats()->sessions);
 
-    /* system sleep: white, off; wake: screen back without waiting for the clean refresh */
+    /* system sleep: white, off; wake: the first refresh starts a new session (clean refresh) */
     gfx_clear(GFX_WHITE); eink_refresh_full();
     CHECK(mismatches() == 0, "white: %d", mismatches());
     eink_power_off();
     CHECK(eink_is_asleep(), "not asleep");
+    CHECK(power_state == 0, "power hook left on over power-off");
     host_now += 3600LL * 1000000;
     eink_power_on();
     screen(40); eink_refresh_partial();
-    CHECK(mismatches() == 0, "wake partial: %d", mismatches());
+    CHECK(mismatches() == 0, "wake refresh: %d", mismatches());
     settle();
     CHECK(mismatches() == 0, "wake session: %d", mismatches());
 
@@ -159,25 +172,6 @@ int main(void)
         if (mismatches()) { CHECK(0, "unassisted step %d: %d", n, mismatches()); break; }
     }
     CHECK(!eink_failed(), "unassisted long run faulted");
-
-    /* classic drive as the setting, with the panel's idle deep sleep */
-    eink_set_drive(EINK_DRIVE_CLASSIC);
-    screen(50); eink_refresh_full();
-    CHECK(mismatches() == 0, "classic: %d", mismatches());
-    for (int n = 51; n < 60; n++) {
-        screen(n); eink_refresh_partial();
-        CHECK(mismatches() == 0, "classic step %d: %d", n, mismatches());
-        host_now += 2000000; eink_service();
-        if (n % 3 == 0) { eink_sleep(); CHECK(eink_is_asleep(), "classic idle sleep"); }
-    }
-    for (int n = 0; n < 2600 && !eink_failed(); n++) {      /* past the activation limit */
-        screen(n); eink_refresh_partial();
-        if (mismatches()) { CHECK(0, "classic long run %d: %d", n, mismatches()); break; }
-    }
-    CHECK(!eink_failed(), "classic long run faulted");
-    eink_set_drive(EINK_DRIVE_FAST);
-    screen(60); eink_refresh_partial(); settle();
-    CHECK(mismatches() == 0, "fast again: %d", mismatches());
 
     /* panel fault: BUSY never answers -> closed, retried from a reset, recovered */
     host_busy_missing = 1;
@@ -211,6 +205,8 @@ int main(void)
     CHECK(mismatches() == 0, "after SPI recovery: %d", mismatches());
 
     for (unsigned i = 0; i < host_ncmds && i < 200000; ++i) CHECK(host_cmds[i] != 0x30, "OTP program command sent");
+    for (unsigned i = 0; i < host_ncmds && i < 200000; ++i) CHECK(host_cmds[i] != 0x1a, "temperature write (OTP path) sent");
+    CHECK(power_on_n == power_off_n + power_state, "power hook unbalanced: %d on, %d off", power_on_n, power_off_n);
     printf("activations %u, sessions %u, faults %u, hook calls %u\n", host_activations,
            (unsigned)eink_stats()->sessions, (unsigned)eink_stats()->faults, hook_n);
     printf(fails ? "EINK HOST TEST FAILED (%d)\n" : "EINK HOST TEST PASSED\n", fails);

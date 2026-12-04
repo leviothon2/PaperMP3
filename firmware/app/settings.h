@@ -42,12 +42,9 @@ typedef struct {
     uint8_t  text_size;         /* 0 small (2.5 size), 1 medium, 2 large   */
     bool     fuel_gauge;        /* coulomb-counting battery % (optional)   */
     uint16_t batt_mah;          /* capacity for the fuel gauge             */
-    /* 2.6.3                                                               */
-    uint8_t  menu_refresh;      /* 0 gentle (no-flash menus), 1 classic    */
     /* 2.6.4                                                               */
     bool     no_thermistor;     /* force charging without an NTC           */
     /* 2.7.0 - display                                                     */
-    uint8_t  drive;             /* 0 fast (InkBoy), 1 classic (OTP)        */
     uint8_t  ink;               /* fast drive: pulses per pixel, 4..8      */
     uint8_t  halo;              /* edge clean-up radius: 0 off, 1, 2 px    */
     uint8_t  highlight;         /* list cursor style, HL_*                 */
@@ -69,6 +66,14 @@ typedef struct {
     /* 2.7.0 - SD bus (settings.txt / flash only; see drivers/sdcard.h)    */
     uint8_t  sd_clock_div;      /* 48 MHz / (2 x div): 1 = 24, 2 = 12 MHz  */
     bool     sd_4bit;
+    /* 2.8.0-powerlab                                                      */
+    bool     hp_highz;          /* CS43131 HV_EN: >=600 ohm headphones     */
+    uint16_t lab_mask;          /* power features on (powerlab.h PL_*)     */
+    uint8_t  pl_pause;          /* paused -> DAC off after (index)         */
+    uint8_t  pl_progress;       /* Now Playing bar step (index)            */
+    uint8_t  pl_batt;           /* battery poll period (index)             */
+    uint8_t  pl_tick;           /* light-sleep heartbeat (index)           */
+    uint8_t  pl_cruise;         /* 0 PLL 48 MHz range 3, 1 AHB /4          */
 } settings_t;
 
 /* List cursor styles (Device settings > Highlight).                       */
@@ -86,7 +91,7 @@ uint16_t settings_speed_x100(uint8_t idx);
 void settings_boot(void);
 /* Push the key timing / quick-menu options into the button engine.        */
 void settings_apply_input(void);
-/* Push drive, ink, halo and SPI speed into the panel driver.              */
+/* Push ink, halo and SPI speed into the panel driver.                     */
 void settings_apply_display(void);
 
 /* Mount the SD volume AND treat it as a (possibly) new card: settings are

@@ -24,6 +24,7 @@
 #include "../audio/eq.h"
 #include "fuelgauge.h"
 #include "library.h"
+#include "powerlab.h"
 #include "podcast.h"
 #include "ff.h"
 #include "stm32u5xx_hal.h"
@@ -56,7 +57,6 @@ static settings_t s_cfg = {
     .text_size     = 0,
     .fuel_gauge    = false,
     .batt_mah      = 700,             /* Sony NP-BJ1                       */
-    .drive         = 0,               /* fast (InkBoy)                     */
     .ink           = 8,               /* display test: keep 8/8            */
     .halo          = 0,
     .highlight     = HL_INVERT,
@@ -72,6 +72,13 @@ static settings_t s_cfg = {
     .long_ms       = 700,
     .sd_clock_div  = 2,               /* 12 MHz (display test dt-0.2.0)    */
     .sd_4bit       = true,
+    .hp_highz      = false,           /* IEMs / portable headphones        */
+    .lab_mask      = PL_MASK_DEFAULT,
+    .pl_pause      = 1,               /* 5 s                               */
+    .pl_progress   = 2,               /* 10 s                              */
+    .pl_batt       = 3,               /* 30 s                              */
+    .pl_tick       = 1,               /* 1 s                               */
+    .pl_cruise     = 0,               /* PLL 48 MHz, range 3               */
 };
 static bool     s_dirty;
 static uint32_t s_dirty_since;
@@ -90,15 +97,19 @@ uint16_t settings_speed_x100(uint8_t idx)
  * those change all the time and would wear the page (32 saves per erase).
  * The layout id changes whenever this struct does; an older record is then
  * ignored and the defaults apply until the next save.                     */
-#define FLASH_LAYOUT 0x2701u
+/* 2.8.0: new layout (no display drive / menu refresh; power lab fields).
+ * A 2.7.x record is ignored once; settings.txt brings the values back.  */
+#define FLASH_LAYOUT 0x2800u
 typedef struct __attribute__((packed)) {
     uint8_t  anim_speed, repeat, usb_default, sleep_timeout;
-    uint8_t  eq_preset, text_size, menu_refresh;
-    uint8_t  drive, ink, halo, highlight, pod_speed, repeat_before_loop;
+    uint8_t  eq_preset, text_size;
+    uint8_t  ink, halo, highlight, pod_speed, repeat_before_loop;
     uint8_t  timer_min, timer_fade_s, quick_key, sd_clock_div;
     uint16_t charge_ma, batt_mah, long_ms;
     int8_t   eq_custom[10];
     uint16_t flags;
+    uint16_t lab_mask;
+    uint8_t  pl_pause, pl_progress, pl_batt, pl_tick, pl_cruise;
 } flash_cfg_t;
 _Static_assert(sizeof(flash_cfg_t) <= FLASH_STORE_PAYLOAD, "settings record fits a flash slot");
 
@@ -106,6 +117,7 @@ enum {
     FL_ART = 1u << 0, FL_DARK = 1u << 1, FL_GAPLESS = 1u << 2, FL_FUEL = 1u << 3,
     FL_NO_NTC = 1u << 4, FL_SPI_FAST = 1u << 5, FL_HP = 1u << 6, FL_SONG_END = 1u << 7,
     FL_SW1_DOUBLE = 1u << 8, FL_ON_PRESS = 1u << 9, FL_SD_4BIT = 1u << 10,
+    FL_HP_HIGHZ = 1u << 11,
 };
 
 static bool        s_sd_1bit_session;   /* DAT0-only fallback in use      */
@@ -118,8 +130,7 @@ static void flash_pack(flash_cfg_t *f)
     f->anim_speed = s_cfg.anim_speed;   f->repeat = s_cfg.repeat;
     f->usb_default = s_cfg.usb_default; f->sleep_timeout = s_cfg.sleep_timeout;
     f->eq_preset = s_cfg.eq_preset;     f->text_size = s_cfg.text_size;
-    f->menu_refresh = s_cfg.menu_refresh;
-    f->drive = s_cfg.drive;             f->ink = s_cfg.ink;
+    f->ink = s_cfg.ink;
     f->halo = s_cfg.halo;               f->highlight = s_cfg.highlight;
     f->pod_speed = s_cfg.pod_speed;     f->repeat_before_loop = s_cfg.repeat_before_loop;
     f->timer_min = s_cfg.timer_min;     f->timer_fade_s = s_cfg.timer_fade_s;
@@ -133,7 +144,11 @@ static void flash_pack(flash_cfg_t *f)
         (s_cfg.no_thermistor ? FL_NO_NTC : 0) | (s_cfg.spi_fast ? FL_SPI_FAST : 0) |
         (s_cfg.hp_detect ? FL_HP : 0) | (s_cfg.timer_song_end ? FL_SONG_END : 0) |
         (s_cfg.sw1_double ? FL_SW1_DOUBLE : 0) | (s_cfg.nav_on_press ? FL_ON_PRESS : 0) |
-        (s_cfg.sd_4bit ? FL_SD_4BIT : 0));
+        (s_cfg.sd_4bit ? FL_SD_4BIT : 0) | (s_cfg.hp_highz ? FL_HP_HIGHZ : 0));
+    f->lab_mask = s_cfg.lab_mask;
+    f->pl_pause = s_cfg.pl_pause;       f->pl_progress = s_cfg.pl_progress;
+    f->pl_batt = s_cfg.pl_batt;         f->pl_tick = s_cfg.pl_tick;
+    f->pl_cruise = s_cfg.pl_cruise;
 }
 
 static void flash_unpack(const flash_cfg_t *f)
@@ -141,8 +156,7 @@ static void flash_unpack(const flash_cfg_t *f)
     s_cfg.anim_speed = f->anim_speed;   s_cfg.repeat = f->repeat;
     s_cfg.usb_default = f->usb_default; s_cfg.sleep_timeout = f->sleep_timeout;
     s_cfg.eq_preset = f->eq_preset;     s_cfg.text_size = f->text_size;
-    s_cfg.menu_refresh = f->menu_refresh;
-    s_cfg.drive = f->drive;             s_cfg.ink = f->ink;
+    s_cfg.ink = f->ink;
     s_cfg.halo = f->halo;               s_cfg.highlight = f->highlight;
     s_cfg.pod_speed = f->pod_speed;     s_cfg.repeat_before_loop = f->repeat_before_loop;
     s_cfg.timer_min = f->timer_min;     s_cfg.timer_fade_s = f->timer_fade_s;
@@ -156,6 +170,11 @@ static void flash_unpack(const flash_cfg_t *f)
     s_cfg.hp_detect = f->flags & FL_HP;          s_cfg.timer_song_end = f->flags & FL_SONG_END;
     s_cfg.sw1_double = f->flags & FL_SW1_DOUBLE; s_cfg.nav_on_press = f->flags & FL_ON_PRESS;
     s_cfg.sd_4bit = f->flags & FL_SD_4BIT;
+    s_cfg.hp_highz = f->flags & FL_HP_HIGHZ;
+    s_cfg.lab_mask = f->lab_mask;
+    s_cfg.pl_pause = f->pl_pause;       s_cfg.pl_progress = f->pl_progress;
+    s_cfg.pl_batt = f->pl_batt;         s_cfg.pl_tick = f->pl_tick;
+    s_cfg.pl_cruise = f->pl_cruise;
 }
 
 /* Write the flash copy if a device setting differs from what it holds.   */
@@ -184,7 +203,6 @@ void settings_apply_input(void)
 void settings_apply_display(void)
 {
     eink_set_spi_fast(s_cfg.spi_fast);
-    eink_set_drive(s_cfg.drive ? EINK_DRIVE_CLASSIC : EINK_DRIVE_FAST);
     eink_set_ink(s_cfg.ink);
     eink_set_halo(s_cfg.halo);
 }
@@ -318,6 +336,7 @@ void settings_apply(void)
     settings_apply_eq();
     fuelgauge_enable(s_cfg.fuel_gauge, s_cfg.batt_mah);
     gfx_set_invert(s_cfg.dark_mode);
+    cs43131_set_hv(s_cfg.hp_highz);             /* next HP power-up        */
 }
 
 void settings_unmount(void)
@@ -364,9 +383,7 @@ static void apply_kv(const char *k, const char *v)
     else if (!strcmp(k, "text_size"))     s_cfg.text_size = (uint8_t)atoi(v);
     else if (!strcmp(k, "fuel_gauge"))    s_cfg.fuel_gauge = atoi(v) != 0;
     else if (!strcmp(k, "batt_mah"))      s_cfg.batt_mah = (uint16_t)atoi(v);
-    else if (!strcmp(k, "menu_refresh"))  s_cfg.menu_refresh = (uint8_t)atoi(v);
     else if (!strcmp(k, "no_thermistor")) s_cfg.no_thermistor = atoi(v) != 0;
-    else if (!strcmp(k, "display_drive")) s_cfg.drive = (uint8_t)atoi(v);
     else if (!strcmp(k, "ink"))           s_cfg.ink = (uint8_t)atoi(v);
     else if (!strcmp(k, "edge_cleanup"))  s_cfg.halo = (uint8_t)atoi(v);
     else if (!strcmp(k, "highlight"))     s_cfg.highlight = (uint8_t)atoi(v);
@@ -383,6 +400,13 @@ static void apply_kv(const char *k, const char *v)
     else if (!strcmp(k, "btn_long_ms"))   s_cfg.long_ms = (uint16_t)atoi(v);
     else if (!strcmp(k, "sd_clock_div"))  s_cfg.sd_clock_div = (uint8_t)atoi(v);
     else if (!strcmp(k, "sd_4bit"))       s_cfg.sd_4bit = atoi(v) != 0;
+    else if (!strcmp(k, "hp_high_impedance")) s_cfg.hp_highz = atoi(v) != 0;
+    else if (!strcmp(k, "lab_features"))  s_cfg.lab_mask = (uint16_t)strtoul(v, NULL, 16);
+    else if (!strcmp(k, "lab_pause_off")) s_cfg.pl_pause = (uint8_t)atoi(v);
+    else if (!strcmp(k, "lab_progress"))  s_cfg.pl_progress = (uint8_t)atoi(v);
+    else if (!strcmp(k, "lab_batt_poll")) s_cfg.pl_batt = (uint8_t)atoi(v);
+    else if (!strcmp(k, "lab_sleep_tick")) s_cfg.pl_tick = (uint8_t)atoi(v);
+    else if (!strcmp(k, "lab_cruise"))    s_cfg.pl_cruise = (uint8_t)atoi(v);
     /* 2.5.0: the diagnostic keys of 2.4.x (codec_hp, grayscale,
      * full_refresh, panel_sleep) are ignored and dropped on the next save. */
 }
@@ -404,9 +428,7 @@ static void clamp(void)
         if (s_cfg.eq_custom[b] < -EQ_GAIN_MAX) s_cfg.eq_custom[b] = -EQ_GAIN_MAX;
     }
     if (s_cfg.text_size > 2) s_cfg.text_size = 0;
-    if (s_cfg.menu_refresh > 1) s_cfg.menu_refresh = 0;
     if (s_cfg.batt_mah < 100 || s_cfg.batt_mah > 10000) s_cfg.batt_mah = 700;
-    if (s_cfg.drive > 1)     s_cfg.drive = 0;
     if (s_cfg.ink < 4 || s_cfg.ink > 8) s_cfg.ink = 8;
     if (s_cfg.halo > 2)      s_cfg.halo = 0;
     if (s_cfg.highlight >= HL_COUNT) s_cfg.highlight = HL_INVERT;
@@ -419,6 +441,12 @@ static void clamp(void)
     if (s_cfg.long_ms < 300 || s_cfg.long_ms > 1500) s_cfg.long_ms = 700;
     /* 48 MHz / (2 x div): 1 = 24 MHz ... 60 = 400 kHz                      */
     if (s_cfg.sd_clock_div < 1 || s_cfg.sd_clock_div > 60) s_cfg.sd_clock_div = 2;
+    s_cfg.lab_mask &= PL_MASK_ALL;
+    if (s_cfg.pl_pause >= PL_PAUSE_COUNT)       s_cfg.pl_pause = 1;
+    if (s_cfg.pl_progress >= PL_PROGRESS_COUNT) s_cfg.pl_progress = 2;
+    if (s_cfg.pl_batt >= PL_BATT_COUNT)         s_cfg.pl_batt = 3;
+    if (s_cfg.pl_tick >= PL_TICK_COUNT)         s_cfg.pl_tick = 1;
+    if (s_cfg.pl_cruise >= PL_CRUISE_COUNT)     s_cfg.pl_cruise = 0;
 }
 
 void settings_load(void)
@@ -442,7 +470,7 @@ void settings_load(void)
 
 /* v2.4.5: the whole file is formatted into one static buffer and written
  * with a single f_write - FatFs f_printf() is no longer used anywhere.  */
-static char s_wbuf[2560];
+static char s_wbuf[3328];
 static int  s_wlen;
 
 static void put(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
@@ -496,12 +524,8 @@ static void write_now(void)
     put("# fuel_gauge: 1 = measure battery current for an accurate %% (uses a little power)\n");
     put("fuel_gauge=%u\n",    s_cfg.fuel_gauge ? 1 : 0);
     put("batt_mah=%u\n",      s_cfg.batt_mah);
-    put("# menu_refresh: 0 gentle (menus change without a full flash), 1 classic\n");
-    put("menu_refresh=%u\n",  s_cfg.menu_refresh);
     put("# no_thermistor: 1 = charge although the battery has no thermistor (max 350 mA)\n");
     put("no_thermistor=%u\n", s_cfg.no_thermistor ? 1 : 0);
-    put("# display_drive: 0 fast (InkBoy waveforms), 1 classic (factory waveforms)\n");
-    put("display_drive=%u\n", s_cfg.drive);
     put("# ink: fast drive, pulses per changed pixel 4..8; edge_cleanup: 0 off, 1 or 2 px\n");
     put("ink=%u\n",           s_cfg.ink);
     put("edge_cleanup=%u\n",  s_cfg.halo);
@@ -526,6 +550,17 @@ static void write_now(void)
     put("# SD bus: clock = 48 MHz / (2 x sd_clock_div) (2 = 12 MHz, 1 = 24 MHz); sd_4bit=0 uses DAT0 only\n");
     put("sd_clock_div=%u\n",  s_cfg.sd_clock_div);
     put("sd_4bit=%u\n",       s_cfg.sd_4bit ? 1 : 0);
+    put("# hp_high_impedance: 1 = CS43131 high-voltage mode, only for >=600 ohm headphones\n");
+    put("hp_high_impedance=%u\n", s_cfg.hp_highz ? 1 : 0);
+    put("# power lab (2.8.0): lab_features is a hex mask, see powerlab.h; the rest are indexes\n");
+    put("# pause_off 0=3s 1=5s 2=10s 3=30s; progress 0=5s 1=8s 2=10s; batt_poll 0=1s 1=5s 2=10s 3=30s\n");
+    put("# sleep_tick 0=250ms 1=1s 2=5s; cruise 0=48MHz(range 3) 1=AHB/4\n");
+    put("lab_features=%04X\n", s_cfg.lab_mask);
+    put("lab_pause_off=%u\n", s_cfg.pl_pause);
+    put("lab_progress=%u\n",  s_cfg.pl_progress);
+    put("lab_batt_poll=%u\n", s_cfg.pl_batt);
+    put("lab_sleep_tick=%u\n", s_cfg.pl_tick);
+    put("lab_cruise=%u\n",    s_cfg.pl_cruise);
 
     if (f_open(&f, SETTINGS_PATH, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
         return;

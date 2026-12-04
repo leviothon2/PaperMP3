@@ -33,6 +33,11 @@
 
 static SD_HandleTypeDef s_sd;
 static bool s_ready;
+
+/* player 2.8.0-powerlab: the SDMMC kernel clock (HSI48) may be off between
+ * card accesses; every entry point that talks to the card asks for it
+ * first. Weak no-op here; app/power.c switches HSI48 on and stamps the use. */
+__attribute__((weak)) void sdcard_kernel_clock_request(void) { }
 static sdcard_cfg_t s_cfg = SDCARD_CFG_DEFAULT;
 static sdcard_report_t s_rep;
 static sdcard_stats_t s_stats;
@@ -171,6 +176,7 @@ static bool fail(sdcard_stage_t stage, uint32_t err, uint32_t t0)
 
 bool sdcard_init(void)
 {
+    sdcard_kernel_clock_request();             /* player 2.8.0 */
     cd_gpio_init();
     if (s_ready) return true;
     uint32_t t0 = HAL_GetTick();
@@ -368,6 +374,7 @@ static bool xfer(bool write, uint8_t *buf, uint32_t lba, uint32_t nblk)
 
 bool sdcard_read(uint8_t *buf, uint32_t lba, uint32_t nblk)
 {
+    sdcard_kernel_clock_request();             /* player 2.8.0 */
     if (!s_ready) return false;
     s_stats.reads++;
     return xfer(false, buf, lba, nblk);
@@ -375,6 +382,7 @@ bool sdcard_read(uint8_t *buf, uint32_t lba, uint32_t nblk)
 
 bool sdcard_write(const uint8_t *buf, uint32_t lba, uint32_t nblk)
 {
+    sdcard_kernel_clock_request();             /* player 2.8.0 */
     if (!s_ready) return false;
     s_stats.writes++;
     return xfer(true, (uint8_t *)buf, lba, nblk);
@@ -384,6 +392,7 @@ bool sdcard_write(const uint8_t *buf, uint32_t lba, uint32_t nblk)
 
 bool sdcard_line_check(uint32_t lba, sdcard_linecheck_t *r)
 {
+    sdcard_kernel_clock_request();             /* player 2.8.0 */
     memset(r, 0, sizeof *r);
     if (!s_ready) return false;
     SDMMC_TypeDef *S = s_sd.Instance;
@@ -434,6 +443,7 @@ bool sdcard_line_check(uint32_t lba, sdcard_linecheck_t *r)
 
 bool sdcard_probe(sdcard_probe_t *p)
 {
+    sdcard_kernel_clock_request();             /* player 2.8.0 */
     memset(p, 0, sizeof *p);
     cd_gpio_init();
     sdcard_deinit();

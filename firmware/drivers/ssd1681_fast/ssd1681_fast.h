@@ -69,18 +69,6 @@ esp_err_t ssd1681_vendor_gray_wave_scan(ssd1681_handle_t d,
 extern ssd1681_timing_t ssd1681_last_timing;
 extern uint8_t ssd1681_last_control;
 
-/* PORT: OTP reference refreshes (the MP3 player firmware's waveforms). `fast` selects the OTP's
- * hot-weather mode-1 waveform via the temperature register. Partial needs a completed full refresh in
- * OTP mode; `shown` is the image currently on the glass (written to the RED/previous RAM). */
-esp_err_t ssd1681_otp_full(ssd1681_handle_t d, const uint8_t *frame, size_t length,
-                           bool fast, ssd1681_timing_t *timing);
-esp_err_t ssd1681_otp_partial(ssd1681_handle_t d, const uint8_t *frame, const uint8_t *shown,
-                              size_t length, ssd1681_timing_t *timing);
-/* PORT (dt-0.2.0): full OTP refresh with the temperature register forced to temp_c (0..127 C):
- * 0x1A, 0x22 = 0x91 (load that temperature's mode-1 LUT), 0x22 = 0xC7. temp_c < 0 = sensor (0xF7).
- * ssd1681_otp_full(fast=true) is temp_c = 100. */
-esp_err_t ssd1681_otp_full_temp(ssd1681_handle_t d, const uint8_t *frame, size_t length,
-                                int temp_c, ssd1681_timing_t *timing);
 /* PORT (dt-0.2.0): every pixel activation (analog power and LUT loads excluded) and every frame
  * upload since the last reset. Driver writes, everyone else reads. */
 typedef struct {
@@ -89,9 +77,6 @@ typedef struct {
 } ssd1681_scan_stats_t;
 extern ssd1681_scan_stats_t ssd1681_scan_stats;
 void ssd1681_scan_stats_reset(void);
-/* PORT (player 2.7.0): mark the glass image as known after power-on (see ssd1681_fast.c), so the
- * first refresh after a sleep can be an OTP partial instead of a flashing full. */
-esp_err_t ssd1681_otp_assume_shown(ssd1681_handle_t d);
 /* PORT: counters for the stats page. */
 unsigned ssd1681_update_count(ssd1681_handle_t d);
 unsigned ssd1681_since_clean(ssd1681_handle_t d);

@@ -77,6 +77,8 @@ const sdcard_stats_t *sdcard_stats(void);
 void sdcard_stats_reset(void);
 
 /* ---- player-compatible API ---------------------------------------------------- */
+/* player 2.8.0: called before any card access (HSI48 on demand).       */
+void     sdcard_kernel_clock_request(void);
 bool     sdcard_present(void);              /* mechanical card detect     */
 bool     sdcard_init(void);                 /* enumerate (rail must be on)*/
 void     sdcard_deinit(void);               /* SDMMC off                  */

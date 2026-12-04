@@ -246,6 +246,20 @@ static bool xtal_clkout_start(void)
     return true;
 }
 
+/* ---- 2.8.0: class-H high-voltage mode ------------------------------------ *
+ * Class H Control (0xB0000, DS 7.5.10): ADPT_PWR = 111 (adapt to signal) in
+ * both cases. HV_EN = 1 raises VP_LDO from 2.6 V to 3.0 V and is meant
+ * for loads of 600 ohm and above (it also needs VP >= 3.3 V); IEMs and
+ * ordinary portable headphones get HV_EN = 0. The register may only be
+ * changed while PDN_HP is set, so a new value is written just before the
+ * next HP power-up (start_pcm / start_dop).                              */
+static bool s_hv;
+
+static uint8_t classh_value(void) { return s_hv ? 0x1Eu : 0x1Cu; }
+
+void cs43131_set_hv(bool on) { s_hv = on; }
+bool cs43131_hv(void) { return s_hv; }
+
 /* ---- init --------------------------------------------------------------- */
 
 bool cs43131_init(void)
@@ -288,8 +302,9 @@ bool cs43131_init(void)
      * Update only while PDN_HP is set - which it still is here.          */
     if (!cs43131_wr(R_HP_OUT_CTL1, 0x20)) return false;
 
-    /* Class-H adaptive supply tracking (Example 5-14 step 23).           */
-    if (!cs43131_wr(R_CLASSH_CTL, 0x1E)) return false;
+    /* Class-H adaptive supply tracking (Example 5-14 step 23). 2.8.0:
+     * HV_EN follows the headphone setting (see classh_value()).          */
+    if (!cs43131_wr(R_CLASSH_CTL, classh_value())) return false;
 
     /* Headphone detect in the datasheet's order (DS 4.5.1.4): clear the
      * sticky status, unmask plug/unplug, set the debounce with detect off,
@@ -468,6 +483,7 @@ bool cs43131_start_pcm(uint32_t rate)
     sw(R_PCM_PATH1, 0xEC);                     /* VOL_BEQA | soft ramp    */
     sw(R_PCM_PATH2, 0x00);
     sw(R_PCM_VOL_A, s_vol_code);
+    sw(R_CLASSH_CTL, classh_value());          /* 2.8.0: HP still down    */
     if (!s_seq_ok) return false;
 
     hp_power_up();
@@ -492,6 +508,7 @@ bool cs43131_start_dop(cs_dsd_speed_t speed)
                               ((uint8_t)speed << 2) | 0x02u));
     sw(R_DSD_VOL_A, s_vol_code);
     sw(R_DSD_VOL_B, s_vol_code);
+    sw(R_CLASSH_CTL, classh_value());          /* 2.8.0: HP still down    */
     if (!s_seq_ok) return false;
 
     hp_power_up();
@@ -527,6 +544,23 @@ bool cs43131_stop(void)
 
 /* ---- system sleep ------------------------------------------------------------ */
 
+/* MCLK back to the internal RCO before the crystal stops, then PLL,
+ * CLKOUT + XTAL off (~1 mA saved). HP-detect keeps running.              */
+static void xtal_down(void)
+{
+    cs43131_wr(R_SYS_CLK_CTL, SYSCLK_RCO);
+    HAL_Delay(1);
+    if (s_mclk_48k) {
+        wr_pdn((uint8_t)(s_pdn_shadow | PDN_PLL));
+        uint8_t v;
+        if (cs43131_rd(R_PLL_SET_1, &v)) cs43131_wr(R_PLL_SET_1, (uint8_t)(v & ~0x01u));
+        s_mclk_48k = false;
+    }
+    wr_pdn((uint8_t)(s_pdn_shadow | PDN_CLKOUT));
+    wr_pdn((uint8_t)(s_pdn_shadow | PDN_XTAL));
+    s_xtal_ok = false;
+}
+
 cs_hp_event_t cs43131_sleep(void)
 {
     uint8_t st = 0, st2;
@@ -540,21 +574,26 @@ cs_hp_event_t cs43131_sleep(void)
     (void)hp_update(st);
     cs_hp_event_t ev = hp_take();
 
-    /* MCLK back to the internal RCO before the crystal stops, then
-     * PLL, CLKOUT + XTAL off (~1 mA saved). HP-detect keeps running.     */
-    cs43131_wr(R_SYS_CLK_CTL, SYSCLK_RCO);
-    HAL_Delay(1);
-    if (s_mclk_48k) {
-        wr_pdn((uint8_t)(s_pdn_shadow | PDN_PLL));
-        uint8_t v;
-        if (cs43131_rd(R_PLL_SET_1, &v)) cs43131_wr(R_PLL_SET_1, (uint8_t)(v & ~0x01u));
-        s_mclk_48k = false;
-    }
-    wr_pdn((uint8_t)(s_pdn_shadow | PDN_CLKOUT));
-    wr_pdn((uint8_t)(s_pdn_shadow | PDN_XTAL));
-    s_xtal_ok = false;
+    xtal_down();
     return ev;
 }
+
+/* ---- 2.8.0: standby while awake ----------------------------------------------- *
+ * The same clock-down as system sleep, but with both detect interrupts
+ * left open: DAC off, MCLK on the RCO, PLL/CLKOUT/crystal off. Datasheet
+ * Table 3-19 "Standby" (HP detect on): ~0.58 mW, against ~1 mA with the
+ * crystal and the 11.29 MHz CLKOUT running. cs43131_wake() brings the
+ * clocks back (crystal start <= 6.5 ms) before the next stream.          */
+bool cs43131_standby(void)
+{
+    if (!s_xtal_ok) return true;               /* already down            */
+    cs43131_stop();
+    cs43131_wr(R_DSD_PATH2, 0x00);
+    xtal_down();
+    return true;
+}
+
+bool cs43131_clocks_on(void) { return s_xtal_ok; }
 
 bool cs43131_wake(void)
 {

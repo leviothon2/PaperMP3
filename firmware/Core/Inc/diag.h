@@ -54,6 +54,17 @@ typedef enum {
     STEP_EINK_FULL_WAIT,        /* full waveform running (BUSY high)      */
     STEP_EINK_PART_WAIT,        /* partial waveform running               */
     STEP_SD_LOG,                /* appending to /crashlog.txt (v2.4.5)    */
+    /* 2.8.0-powerlab: one step per new power feature (powerlab.h)        */
+    STEP_PL_LSLEEP,             /* light sleep: deciding / preparing      */
+    STEP_PL_STOP2,              /* light sleep: in Stop 2                 */
+    STEP_PL_WAKE,               /* light sleep: clock + tick restore      */
+    STEP_PL_CLOCK,              /* boost <-> cruise clock switch          */
+    STEP_PL_PWM,                /* BUCK1 PWM lease change (I2C)           */
+    STEP_PL_HSI48,              /* 48 MHz oscillator on/off               */
+    STEP_PL_CODEC_STBY,         /* codec crystal + CLKOUT going down      */
+    STEP_PL_CODEC_WAKE,         /* codec crystal + CLKOUT coming back     */
+    STEP_PL_EINK_DMA,           /* panel upload by DMA                    */
+    STEP_PL_LOG,                /* writing /powerlab.csv or .log          */
     STEP_COUNT
 } diag_step_t;
 
@@ -67,6 +78,9 @@ typedef enum {
     DIAG_RESET_BROWNOUT,        /* BOR with RAM retained                   */
     DIAG_RESET_PIN,             /* NRST pulled externally                  */
     DIAG_RESET_WATCHDOG,
+    DIAG_RESET_HANG,            /* 2.8.0: reboot keys held and the main
+                                   loop never answered - reset from SysTick
+                                   with the step it was stuck in           */
 } diag_reset_t;
 
 typedef struct {
@@ -106,5 +120,9 @@ void diag_log_to_sd(void);
 /* 2.7.0 (display test dt-0.2.0): double-ECC NMIs taken on the settings page
  * and acknowledged (see diag.c, app/flash_store.c).                      */
 extern volatile uint32_t g_flash_ecc_nmi;
+
+/* 2.8.0-powerlab: extra text for the crash-log line (feature mask, event
+ * ring). Weak in diag.c; app/powerlab.c provides it.                     */
+int diag_extra_text(char *buf, int n);
 
 #endif /* DIAG_H */

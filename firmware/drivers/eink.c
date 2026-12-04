@@ -2,27 +2,25 @@
  * @file    eink.c
  * @brief   The player's panel calls on top of the InkBoy driver fork.
  *
- * One ssd1681 device, one owner (this file). Two drives share it and are
- * never mixed inside a session (display test DESIGN.md §4 "two display
- * paths, never at once"):
+ * One ssd1681 device, one owner (this file), one drive:
  *
- *   fast     fast_display_full() once (InkBoy's vendor full refresh: reset,
- *            register LUT + EOPT/gate/source/VCOM, both RAMs, 0xC7), then
- *            fast_display_update() scans. The driver's own rules apply
- *            unchanged: at most 2402 activations per power-on and a clean
- *            refresh every 2400 scans; this file renews the session (close,
- *            open, clean refresh) before either limit is reached.
- *   classic  ssd1681_otp_full() / ssd1681_otp_partial(): the factory
- *            waveforms, the player's refreshes up to 2.6.7.
+ *   fast_display_full() once (InkBoy's vendor full refresh: reset,
+ *   register LUT + EOPT/gate/source/VCOM, both RAMs, 0xC7), then
+ *   fast_display_update() scans. The driver's own rules apply unchanged:
+ *   at most 2402 activations per power-on and a clean refresh every 2400
+ *   scans; this file renews the session (close, open, clean refresh)
+ *   before either limit is reached.
+ *
+ * 2.8.0: the factory (OTP) waveforms are gone - boot screen, fault
+ * recovery, USB modes and sleep all use the register waveforms, which
+ * proved stable on the glass. That also drops the OTP code from the
+ * driver and the second frame buffer the classic drive diffed against.
  *
  * Lessons taken over from the display-test firmware:
  *   - a BUSY timeout or SPI error is a fault, not "fail soft": the device
  *     is closed (deep sleep attempt, OE low, pins low) and re-opened from a
  *     hardware reset a few seconds later; after two failed attempts the
  *     +3.3 V rail is cycled by power.c when nothing else needs it;
- *   - the boot screen is an OTP full refresh: wiring, level shifter, booster
- *     and BUSY are proven by the factory path before a register LUT is
- *     loaded;
  *   - the audio pump and USB stack run from the driver's wait loops
  *     (BUSY waits and millisecond delays), never from inside an SPI
  *     transfer.
@@ -49,7 +47,7 @@ _Static_assert(EINK_FB_SIZE == SSD1681_FRAME_BYTES, "framebuffer = one SSD1681 p
  * room for the burst that is running when the limit comes into view.    */
 #define SESSION_RESERVE      24u
 #define FAST_ANALOG_IDLE_MS  750u     /* InkBoy screen_service()          */
-#define OTP_ANALOG_IDLE_MS   1500u    /* player 2.6.x                     */
+#define SHORT_ANALOG_IDLE_MS 150u     /* 2.8.0: after a single update     */
 #define FAULT_RETRY_MS       3000u
 #define FAULT_SLOW_RETRY_MS  30000u   /* after two failed attempts        */
 #define HALO_PULSES          2u       /* display test default             */
@@ -57,20 +55,16 @@ _Static_assert(EINK_FB_SIZE == SSD1681_FRAME_BYTES, "framebuffer = one SSD1681 p
 static const char *TAG = "eink";
 
 static uint8_t s_fb[FB_BYTES] __attribute__((aligned(4)));     /* gfx target        */
-static uint8_t s_shown[FB_BYTES] __attribute__((aligned(4)));  /* classic: on glass */
 
 static ssd1681_handle_t s_dev;
 static bool     s_rail_ok = true;     /* false between power_off/power_on  */
 static bool     s_fast_session;       /* fast_display owns s_dev           */
-static bool     s_otp_ready;          /* classic partials allowed          */
 static bool     s_session_due;        /* fast session to start in service  */
-static bool     s_analog;             /* boosters left on by a partial     */
+static bool     s_analog;             /* boosters left on by a scan        */
 static uint32_t s_analog_t;
-static bool     s_idle_closed;        /* classic: closed by eink_sleep()   */
-
-static eink_drive_t s_drive = EINK_DRIVE_FAST;
-static bool     s_force_classic;      /* USB guard                         */
-static bool     s_safe_classic;       /* this boot follows a fault         */
+static uint16_t s_tail_ms = FAST_ANALOG_IDLE_MS;
+static bool     s_next_short;         /* 2.8.0: next update is a one-off   */
+static bool     s_short_ok;           /* ... and the short tail is enabled */
 static uint8_t  s_ink = DITHER_PULSES_DEFAULT;
 
 static bool     s_failed;
@@ -81,6 +75,18 @@ static eink_stats_t s_stats;
 
 static void (*s_hook)(void);
 static bool   s_in_hook;
+static void (*s_power_hook)(bool analog);
+static bool   s_power_noted;
+
+/* 2.8.0: tell power.c before the boosters start and after they stop
+ * (BUCK1 PWM lease, panel time accounting). Only changes are passed on. */
+void eink_set_power_hook(void (*hook)(bool analog)) { s_power_hook = hook; }
+static void power_note(bool analog)
+{
+    if (analog == s_power_noted) return;
+    s_power_noted = analog;
+    if (s_power_hook) s_power_hook(analog);
+}
 
 /* ---- hooks ------------------------------------------------------------------ */
 
@@ -103,11 +109,6 @@ void eink_set_idle_hook(void (*hook)(void))
 
 /* ---- device ----------------------------------------------------------------- */
 
-static bool want_fast(void)
-{
-    return s_drive == EINK_DRIVE_FAST && !s_force_classic && !s_safe_classic;
-}
-
 static void note_timing(bool full)
 {
     s_stats.last_busy_ms = (uint32_t)(ssd1681_last_timing.busy_us / 1000);
@@ -121,7 +122,8 @@ static void dev_close(void)
     fast_display_release();
     if (s_dev) (void)ssd1681_destroy(s_dev);    /* deep sleep, OE low, pins low */
     s_dev = NULL;
-    s_fast_session = s_otp_ready = s_analog = s_session_due = false;
+    power_note(false);
+    s_fast_session = s_analog = s_session_due = false;
 }
 
 static void fault(esp_err_t err, const char *what)
@@ -143,7 +145,6 @@ static bool dev_open(void)
     if (err == ESP_OK) err = ssd1681_power_on(s_dev);
     g_diag_step = step;
     if (err != ESP_OK) { fault(err, "open"); return false; }
-    s_idle_closed = false;
     return true;
 }
 
@@ -165,6 +166,7 @@ static void analog_off(void)
     ssd1681_timing_t t;
     esp_err_t err = ssd1681_analog_power(s_dev, false, &t);
     s_analog = false;
+    power_note(false);
     if (err != ESP_OK) fault(err, "analog off");
 }
 
@@ -180,13 +182,15 @@ static bool fast_begin(void)
                   (!s_fast_session && ssd1681_update_count(s_dev) > 64u)))
         dev_close();
     if (!dev_open()) return false;
+    power_note(true);                           /* boosters about to run   */
     diag_step(STEP_EINK_FULL);
     esp_err_t err = fast_display_set_dither_pulses(s_ink, s_ink);
     diag_step(STEP_EINK_FULL_WAIT);
     if (err == ESP_OK) err = fast_display_full(s_dev, s_fb, DISPLAY_DITHERED);
     if (err != ESP_OK) { fault(err, "fast full"); return false; }
     s_fast_session = true;
-    s_otp_ready = s_analog = s_session_due = false;
+    s_analog = s_session_due = false;
+    power_note(false);                          /* the full ends analog-off */
     s_stats.sessions++;
     note_timing(true);
     return true;
@@ -194,84 +198,13 @@ static bool fast_begin(void)
 
 static bool fast_scan(void)
 {
+    if (!s_analog) power_note(true);            /* boosters about to run   */
     diag_step(STEP_EINK_PARTIAL);
     esp_err_t err = fast_display_update(s_dev, s_fb);
     if (err != ESP_OK) { fault(err, "fast scan"); return false; }
     s_analog = true;
     s_analog_t = HAL_GetTick();
-    /* What the burst is driving toward; it is on the glass once the burst
-     * has settled (the classic drive diffs against this after a switch).  */
-    memcpy(s_shown, s_fb, FB_BYTES);
     note_timing(false);
-    return true;
-}
-
-/* Deliver what is left of a burst (before the device changes hands).      */
-static void fast_finish_burst(void)
-{
-    unsigned guard = 0;
-    while (s_fast_session && s_dev && fast_display_pending(s_dev) && guard++ < 64u)
-        if (!fast_scan()) break;
-}
-
-/* ---- classic (OTP) drive ------------------------------------------------------ */
-
-static bool otp_full(void)
-{
-    if (near_limit()) dev_close();
-    if (!dev_open()) return false;
-    fast_display_release();
-    s_fast_session = false;
-    diag_step(STEP_EINK_FULL);
-    ssd1681_timing_t t;
-    diag_step(STEP_EINK_FULL_WAIT);
-    esp_err_t err = ssd1681_otp_full(s_dev, s_fb, FB_BYTES, false, &t);
-    if (err != ESP_OK) { fault(err, "otp full"); return false; }
-    memcpy(s_shown, s_fb, FB_BYTES);
-    s_otp_ready = true;
-    s_analog = false;
-    note_timing(true);
-    return true;
-}
-
-/* One OTP partial of `frame` against `prev`.                              */
-static bool otp_partial_once(const uint8_t *prev)
-{
-    diag_step(STEP_EINK_PARTIAL);
-    ssd1681_timing_t t;
-    diag_step(STEP_EINK_PART_WAIT);
-    esp_err_t err = ssd1681_otp_partial(s_dev, s_fb, prev, FB_BYTES, &t);
-    if (err != ESP_OK) { fault(err, "otp partial"); return false; }
-    s_analog = true;
-    s_analog_t = HAL_GetTick();
-    note_timing(false);
-    return true;
-}
-
-static bool otp_partial(bool reinforce)
-{
-    /* Leaving a fast session: let the glass reach the frame first, so the
-     * diff below starts from a settled image.                             */
-    if (s_fast_session) fast_finish_burst();
-    if (s_dev && (s_fast_session || near_limit())) dev_close();
-    bool reopened = !s_dev;
-    if (!dev_open()) return false;
-    if (reopened) {
-        /* Deep sleep / session change: s_shown is still what the glass
-         * shows. Tell the driver so; no flash needed.                     */
-        if (ssd1681_otp_assume_shown(s_dev) != ESP_OK) return otp_full();
-        s_otp_ready = true;
-    }
-    if (!s_otp_ready) return otp_full();
-    if (!otp_partial_once(s_shown)) return false;
-    if (reinforce) {
-        /* 2.6.3 reinforcing pass: "previous" = inverse of the new image, so
-         * every pixel counts as changed and is driven once more toward its
-         * own colour - no flash.                                           */
-        for (unsigned i = 0; i < FB_BYTES; i++) s_shown[i] = (uint8_t)~s_fb[i];
-        if (!otp_partial_once(s_shown)) return false;
-    }
-    memcpy(s_shown, s_fb, FB_BYTES);
     return true;
 }
 
@@ -283,52 +216,48 @@ void eink_refresh_full(void)
 {
     if (!s_rail_ok || s_failed) return;
     s_session_due = false;
-    if (want_fast()) {
-        /* InkBoy's vendor full is the clean refresh; fast_begin() moves to
-         * a fresh device when the activation limit is in view.            */
-        if (fast_begin()) memcpy(s_shown, s_fb, FB_BYTES);
-    } else {
-        (void)otp_full();
-    }
+    s_tail_ms = FAST_ANALOG_IDLE_MS;
+    s_next_short = false;
+    /* InkBoy's vendor full is the clean refresh; fast_begin() moves to a
+     * fresh device when the activation limit is in view.                  */
+    (void)fast_begin();
 }
 
 void eink_refresh_full_fast(void) { eink_refresh_full(); }
 
-void eink_boot_screen(void)
-{
-    if (!s_rail_ok || s_failed) return;
-    (void)otp_full();
-}
+/* 2.8.0: the boot screen is the vendor full refresh too.                   */
+void eink_boot_screen(void) { eink_refresh_full(); }
 
-static void partial(bool reinforce)
+static void partial(void)
 {
     if (!s_rail_ok || s_failed) return;
-    if (!want_fast()) { (void)otp_partial(reinforce); return; }
+    /* The boosters' tail after this update: short for a lone update (the
+     * Now Playing bar, the status bar), InkBoy's 750 ms otherwise, so a
+     * key that keeps scrolling never waits for the boosters to restart.   */
+    s_tail_ms = (s_next_short && s_short_ok) ? SHORT_ANALOG_IDLE_MS : FAST_ANALOG_IDLE_MS;
+    s_next_short = false;
 
     if (s_fast_session && !near_limit()) {
         (void)fast_scan();
         return;
     }
-    if (s_fast_session) {                       /* limit in view: renew     */
-        eink_refresh_full();
-        return;
-    }
-    /* No fast session yet (boot, wake, back from classic). If the glass
-     * image is known, show the new frame at once with an OTP partial and
-     * start the session from the main loop; otherwise start it now.       */
-    bool known = s_otp_ready || s_idle_closed;
-    if (known && otp_partial(false)) { s_session_due = true; return; }
-    if (!s_failed && fast_begin()) memcpy(s_shown, s_fb, FB_BYTES);
+    /* Limit in view, or no session yet (boot, wake, after a fault): a
+     * clean refresh starts a fresh one.                                   */
+    eink_refresh_full();
 }
 
-void eink_refresh_partial(void)       { partial(false); }
-void eink_refresh_partial_clean(void) { partial(true); }
+void eink_refresh_partial(void)       { partial(); }
+void eink_refresh_partial_clean(void) { partial(); }
 
 void eink_refresh_partial_area(int x, int y, int w, int h)
 {
     (void)x; (void)y; (void)w; (void)h;
-    partial(false);
+    partial();
 }
+
+void eink_next_update_short(void) { s_next_short = true; }
+void eink_set_short_tail(bool on) { s_short_ok = on; }
+bool eink_analog_on(void) { return s_analog; }
 
 bool eink_settling(void)
 {
@@ -353,17 +282,16 @@ bool eink_service(void)
     uint32_t now = HAL_GetTick();
 
     if (s_failed) {
-        /* Re-open from a hardware reset and draw with the factory waveform:
-         * the known-good path decides whether the panel is back.           */
+        /* Re-open from a hardware reset with a clean refresh: whether that
+         * works decides whether the panel is back.                         */
         uint32_t wait = s_fail_tries < 2u ? FAULT_RETRY_MS : FAULT_SLOW_RETRY_MS;
         if (s_rail_ok && now - s_fail_t >= wait) {
             if (s_fail_tries < 255u) s_fail_tries++;
-            s_failed = false;                   /* otp_full() sets it again   */
-            if (otp_full()) {
+            s_failed = false;                   /* fast_begin() sets it again */
+            if (fast_begin()) {
                 ESP_LOGW(TAG, "PANEL_RECOVERED,try,%u", s_fail_tries);
                 s_fail_tries = 0;
                 s_rail_tried = false;
-                if (want_fast()) s_session_due = true;
             }
         }
         return false;
@@ -371,11 +299,7 @@ bool eink_service(void)
     if (!s_dev) return false;
 
     if (s_session_due) {
-        if (want_fast()) {
-            if (fast_begin()) memcpy(s_shown, s_fb, FB_BYTES);
-        } else {
-            s_session_due = false;
-        }
+        (void)fast_begin();
         return eink_settling();
     }
     if (s_fast_session) {
@@ -384,8 +308,8 @@ bool eink_service(void)
             else (void)fast_scan();
             return eink_settling();
         }
-        if (s_analog && now - s_analog_t >= FAST_ANALOG_IDLE_MS) analog_off();
-    } else if (s_analog && now - s_analog_t >= OTP_ANALOG_IDLE_MS) {
+        if (s_analog && now - s_analog_t >= s_tail_ms) analog_off();
+    } else if (s_analog) {
         analog_off();
     }
     return false;
@@ -397,20 +321,18 @@ void eink_init(void)
 {
     port_timer_init();                          /* 1 MHz clock for the driver */
     memset(s_fb, 0xFF, sizeof s_fb);            /* white                      */
-    memset(s_shown, 0xFF, sizeof s_shown);
     s_rail_ok = true;
     (void)dev_open();
 }
 
 void eink_sleep(void)
 {
-    /* Fast drive: the session (register LUT, RAM planes) lives in the
-     * controller; closing it would cost a flashing refresh to get back.
-     * The boosters are already off (eink_service); the controller idles
-     * at a few tens of uA, which is nothing next to the awake MCU.         */
+    /* The session (register LUT, RAM planes) lives in the controller;
+     * closing it would cost a flashing refresh to get back. The boosters
+     * are already off (eink_service); the controller idles at a few tens
+     * of uA. Only a device left open without a session is closed.         */
     if (!s_dev || s_fast_session || s_session_due || s_failed) return;
     dev_close();
-    s_idle_closed = true;
 }
 
 void eink_wake(void) { /* lazy: the next refresh re-opens the device */ }
@@ -423,16 +345,12 @@ void eink_power_off(void)
     dev_close();
     (void)ssd1681_port_power(false);            /* OE low, A side low        */
     s_rail_ok = false;
-    s_idle_closed = false;
 }
 
 void eink_power_on(void)
 {
     if (s_rail_ok && s_dev) return;
     s_rail_ok = true;
-    /* The player turned the glass white before it slept.                   */
-    memset(s_shown, 0xFF, sizeof s_shown);
-    s_idle_closed = true;                       /* "image known": see partial() */
     if (s_failed) {                             /* retry at the next service */
         s_fail_tries = 0;
         s_fail_t = HAL_GetTick() - FAULT_RETRY_MS;
@@ -440,19 +358,6 @@ void eink_power_on(void)
 }
 
 /* ---- public: configuration ---------------------------------------------------------- */
-
-void eink_set_drive(eink_drive_t drive)
-{
-    if (drive >= EINK_DRIVE_COUNT) drive = EINK_DRIVE_FAST;
-    s_drive = drive;
-}
-
-eink_drive_t eink_drive(void) { return s_drive; }
-bool eink_fast_active(void)   { return want_fast(); }
-
-void eink_force_classic(bool on) { s_force_classic = on; }
-void eink_safe_classic(bool on)  { s_safe_classic = on; }
-bool eink_safe_classic_on(void)  { return s_safe_classic; }
 
 void eink_set_ink(uint8_t pulses)
 {

@@ -95,3 +95,129 @@ void SystemClock_Config(void)
     crs.HSI48CalibrationValue = 32;
     HAL_RCCEx_CRSConfig(&crs);
 }
+
+/* ======================================================================== *
+ * 2.8.0-powerlab: two clock speeds (see clock.h).
+ * ======================================================================== */
+#include "clock.h"
+
+void port_timer_retime(void);           /* esp_compat.c: TIM2 follows PCLK1 */
+
+static clk_mode_t s_mode = CLK_BOOST;
+static bool       s_mode_ahb;           /* cruise is the AHB /4 variant    */
+
+clk_mode_t clk_mode(void) { return s_mode; }
+void clk_note_boost(void) { s_mode = CLK_BOOST; s_mode_ahb = false; }
+
+/* SYSCLK onto HSI16 (always running), buses /1, flash latency unchanged. */
+static bool sys_to_hsi(void)
+{
+    RCC_ClkInitTypeDef c = { 0 };
+    c.ClockType      = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_PCLK1 |
+                       RCC_CLOCKTYPE_PCLK2 | RCC_CLOCKTYPE_PCLK3;
+    c.SYSCLKSource   = RCC_SYSCLKSOURCE_HSI;
+    c.AHBCLKDivider  = RCC_SYSCLK_DIV1;
+    c.APB1CLKDivider = RCC_HCLK_DIV1;
+    c.APB2CLKDivider = RCC_HCLK_DIV1;
+    c.APB3CLKDivider = RCC_HCLK_DIV1;
+    return HAL_RCC_ClockConfig(&c, __HAL_FLASH_GET_LATENCY()) == HAL_OK;
+}
+
+/* PLL1 from HSI16: VCO = 16 MHz x n, every output = VCO / div.           */
+static bool pll_set(uint32_t n, uint32_t div)
+{
+    RCC_OscInitTypeDef o = { 0 };
+    o.OscillatorType   = RCC_OSCILLATORTYPE_NONE;
+    o.PLL.PLLState     = RCC_PLL_ON;
+    o.PLL.PLLSource    = RCC_PLLSOURCE_HSI;
+    o.PLL.PLLMBOOST    = RCC_PLLMBOOST_DIV1;
+    o.PLL.PLLM         = 1;
+    o.PLL.PLLN         = n;
+    o.PLL.PLLP         = div;
+    o.PLL.PLLQ         = div;
+    o.PLL.PLLR         = div;
+    o.PLL.PLLRGE       = RCC_PLLVCIRANGE_1;
+    o.PLL.PLLFRACN     = 0;
+    return HAL_RCC_OscConfig(&o) == HAL_OK;
+}
+
+static bool sys_to_pll(uint32_t ahb_div, uint32_t latency)
+{
+    RCC_ClkInitTypeDef c = { 0 };
+    c.ClockType      = RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_PCLK1 |
+                       RCC_CLOCKTYPE_PCLK2 | RCC_CLOCKTYPE_PCLK3;
+    c.SYSCLKSource   = RCC_SYSCLKSOURCE_PLLCLK;
+    c.AHBCLKDivider  = ahb_div;
+    c.APB1CLKDivider = RCC_HCLK_DIV1;
+    c.APB2CLKDivider = RCC_HCLK_DIV1;
+    c.APB3CLKDivider = RCC_HCLK_DIV1;
+    return HAL_RCC_ClockConfig(&c, latency) == HAL_OK;
+}
+
+/* 160 MHz, range 1 (the 2.7.1 clock).                                    */
+static bool go_boost(void)
+{
+    if (!sys_to_hsi()) return false;
+    if (HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1) != HAL_OK) return false;
+    if (!pll_set(20, 2)) return false;                       /* 320 / 2   */
+    return sys_to_pll(RCC_SYSCLK_DIV1, FLASH_LATENCY_4);
+}
+
+/* 48 MHz, range 3: VCO 192 MHz (range 3 allows 128-330), outputs /4
+ * (range 3 allows <= 55 MHz on P, Q and R). 3 wait states for margin.   */
+static bool go_cruise_pll(void)
+{
+    if (!sys_to_hsi()) return false;
+    /* PLL off before the range drops: its 160 MHz outputs are not allowed
+     * in range 3, even unused. Then range 3, then the 48 MHz PLL.        */
+    __HAL_RCC_PLL_DISABLE();
+    uint32_t guard = 0;
+    while ((RCC->CR & RCC_CR_PLL1RDY) && ++guard < 100000u) { }
+    if (RCC->CR & RCC_CR_PLL1RDY) return false;
+    if (HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE3) != HAL_OK) return false;
+    if (!pll_set(12, 4)) return false;                       /* 192 / 4   */
+    return sys_to_pll(RCC_SYSCLK_DIV1, FLASH_LATENCY_3);
+}
+
+/* PLL untouched at 160 MHz / range 1, HCLK = 40 MHz.                      */
+static bool go_cruise_ahb(void)
+{
+    if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_PLLCLK && !go_boost()) return false;
+    return sys_to_pll(RCC_SYSCLK_DIV4, FLASH_LATENCY_4);
+}
+
+bool clk_set(clk_mode_t mode, bool cruise_ahb)
+{
+    if (mode == s_mode && (mode == CLK_BOOST || cruise_ahb == s_mode_ahb)) return true;
+    bool ok;
+    if (mode == CLK_BOOST) {
+        ok = go_boost();
+    } else {
+        /* Changing the cruise variant goes through boost.                 */
+        if (s_mode == CLK_CRUISE && !go_boost()) ok = false;
+        else ok = cruise_ahb ? go_cruise_ahb() : go_cruise_pll();
+    }
+    if (!ok) {
+        /* Whatever step failed, end up on the known 2.7.1 clock.          */
+        (void)go_boost();
+        mode = CLK_BOOST;
+    }
+    s_mode = mode;
+    s_mode_ahb = (mode == CLK_CRUISE) && cruise_ahb;
+    SystemCoreClockUpdate();
+    port_timer_retime();
+    return ok;
+}
+
+bool clk_restore_after_stop(void)
+{
+    /* Stop 2 exit: SYSCLK = HSI16, PLL off, voltage range as before (the
+     * EPOD booster is off again).                                         */
+    bool ok = (s_mode == CLK_CRUISE && !s_mode_ahb) ? go_cruise_pll()
+            : (s_mode == CLK_CRUISE)                ? go_cruise_ahb()
+                                                    : go_boost();
+    if (!ok) { (void)go_boost(); clk_note_boost(); }
+    SystemCoreClockUpdate();
+    port_timer_retime();
+    return ok;
+}

@@ -100,5 +100,7 @@ void player_storage_lost(void);
 void player_poll(void);               /* decode pump (also from e-ink idle)*/
 void player_power_poll(void);         /* codec IRQ, SD card detect        */
 bool player_busy(void);               /* true = skip WFI this lap         */
+/* 2.8.0: playback needs the boost clock (powerlab cruise policy).      */
+bool player_needs_boost(void);
 
 #endif /* PLAYER_H */

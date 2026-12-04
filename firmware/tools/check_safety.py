@@ -11,8 +11,8 @@ Same rules as InkBoy:
   - every LUT goes through the single fixed vendor loader (command 0x32, volatile);
   - no general LUT / raw-voltage API in the public header.
 Changes for this board:
-  - one extra reviewed command: 0x1A (write the volatile temperature register), used only by the
-    OTP reference "fast full" refresh, exactly as the player firmware does;
+  - (player 2.8.0) the OTP reference refreshes and their extra command 0x1A are removed: the
+    whitelist is InkBoy's own;
   - the panel transport is SPI1 in ssd1681_port_stm32.c; nothing else may write SPI1;
   - instead of ESP32 secure-boot/flash-encryption, the board-lock risk on the STM32 is the option
     bytes: the SD updater may only touch SWAP_BANK, never RDP (level 2 is permanent) or WRP.
@@ -34,7 +34,7 @@ source = strip((ROOT / 'drivers/ssd1681_fast/ssd1681_fast.c').read_text())
 expected = {0x01, 0x10, 0x11, 0x12, 0x18, 0x20, 0x22, 0x24,
             0x26, 0x32, 0x3c, 0x44, 0x45, 0x4e, 0x4f}
 vendor_commands = {0x03, 0x04, 0x2c, 0x37, 0x3f}
-port_commands = {0x1a}
+port_commands = set()      # player 2.8.0: 0x1A left with the OTP refreshes
 commands = dict((name, int(value, 16)) for name, value in
                 re.findall(r'(CMD_\w+)\s*=\s*(0x[0-9a-fA-F]+)', source))
 assert set(v for n, v in commands.items() if n.startswith('CMD_VENDOR_')) == vendor_commands
@@ -45,7 +45,8 @@ assert set(re.findall(r'case (CMD_\w+):', guard)) == set(commands), 'Whitelist m
 assert 'default: return ESP_ERR_NOT_SUPPORTED;' in source
 assert source.count('transfer(d, false,') == 1, 'Raw command path changed'
 assert source.count('reg_write(d, CMD_LUT,') == 1, 'LUT upload must stay in the fixed vendor loader'
-assert source.count('CMD_TEMPERATURE_WRITE,') == 1, 'Temperature write must stay in the OTP forced-temperature full'
+assert 'CMD_TEMPERATURE_WRITE' not in source, 'Temperature-register write returned (OTP refreshes were removed in 2.8.0)'
+assert 'otp_' not in source, 'OTP refresh code returned (removed in 2.8.0)'
 header = (ROOT / 'drivers/ssd1681_fast/ssd1681_fast.h').read_text()
 assert 'load_lut' not in header, 'General LUT API returned'
 
@@ -77,5 +78,5 @@ assert 'base + q * 16u' in fs and 'FLASH_STORE_ADDR + (uint32_t)slot * SLOT_BYTE
 ld = (ROOT / 'ld/STM32U575xG.ld').read_text()
 assert re.search(r'FLASH \(rx\)\s*:\s*ORIGIN = 0x08000000, LENGTH = 504K', ld), 'Image must stay below the settings page'
 print('PASS: flash writes limited to the updater and settings page 63; image <= 504K')
-print('PASS: reviewed command whitelist (+0x1A temperature); no OTP-program literal; single LUT loader; '
+print('PASS: reviewed command whitelist (InkBoy\'s own, no OTP refreshes); no OTP-program literal; single LUT loader; '
       'SPI1 only in the port; option bytes limited to SWAP_BANK')

@@ -1,5 +1,54 @@
 # Changelog
 
+## 2.8.0-powerlab (test) — 2026-12-04
+
+A test build for power: every change below has its own switch under **Settings → System → Power lab**, so each one can be measured, blamed or cleared separately. Details, defaults and the measuring procedure: `docs/POWERLAB.md`.
+
+**Not run on the board yet.** It builds with zero warnings in project code. `tools/check_safety.py` passes, and so do the host tests, including the new `test_powerlab.c` and an `test_eink.c` updated for the single drive.
+
+### Power (each switchable)
+- **Sleep between keys:** Stop 2 when idle, with the picture left on the panel. Wakes on keys, headphone events, VBUS, card detect and an RTC heartbeat (1 s). SysTick time is corrected from the RTC.
+- **Codec standby:** the crystal and CLKOUT stop 2 s after the DAC turns off. HP detect stays on.
+- **DAC off after pause:** 5 s by default (2.7.1: 30 s). Settable to 3/5/10/30 s.
+- **BUCK1 PWM on demand:** forced PWM only around load steps and during playback. An opt-in variant also drops it during playback. BUCK1 stays at 1.8 V.
+- **Cruise clock:**
+  - 48 MHz in voltage range 3 for idle and for MP3/FLAC/WAV playback; 160 MHz otherwise;
+  - a governor boosts a track whose ring runs low;
+  - AHB /4 fallback variant.
+- **Sleep in waits:** WFI in `HAL_Delay`, the panel delays and the BUSY waits.
+- **Panel DMA:** frame uploads on GPDMA1 channel 1.
+- **HSI48 on demand:** for SD and USB only.
+- **Short booster tail:** 150 ms after a lone progress-bar or status update.
+- **Progress bar:** steps every 5/8/10 s (10 s default; 2.7.1: 4 s), and only when the bar grows by a pixel.
+- **Battery poll:** 30 s by default for the icon and the fuel gauge (10 s while charging). The fuel gauge counts light-sleep time at a modelled 0.6 mA instead of the awake sample.
+
+### Display
+- **Factory (OTP) waveforms removed.** The boot screen, sleep/wake, fault recovery and the USB screens all use the register drive.
+  - Removed from `ssd1681_fast.c`: `ssd1681_otp_*` and command 0x1A.
+  - `check_safety.py` now requires them to stay out.
+  - Settings rows removed: **Display drive** and **Menu refresh**.
+  - About shows the clock speed instead.
+  - 5 KB of RAM freed (the classic drive's second frame buffer).
+
+### Audio
+- **Headphones: IEM/portable / 600+ ohm** (Settings → Playback): CS43131 class-H HV_EN. Off by default; 2.7.1 always had it on. The datasheet reserves it for ≥ 600 Ω loads with VP ≥ 3.3 V.
+
+### Crash logging for everything new
+- **Steps:** one breadcrumb step per feature (`STEP_PL_*`).
+- **Hangs:** a reboot-key rescue of a hung main loop is now a logged "Hang (reset by keys)" with its step.
+- **Crash line:** now also has the feature mask, the context (`clk`, `usb`, `player`) and the last 12 power events from a `.noinit` flight recorder.
+- **Quarantine:** the feature a crash happened in is switched off at the next boot. So are features that fail at run time: clock switch, DMA, codec crystal, SD with HSI48 gated, RTC.
+- **Logs:** `/powerlab.log` (failures, quarantines, lab changes) and `/powerlab.csv` (every 5 min and on every lab change).
+
+### Settings storage
+- The flash settings layout is now 0x2800, so 2.7.x flash records are ignored once; `settings.txt` restores them.
+- New `settings.txt` keys: `hp_high_impedance`, `lab_features` (hex), `lab_pause_off`, `lab_progress`, `lab_batt_poll`, `lab_sleep_tick`, `lab_cruise`.
+- `display_drive` and `menu_refresh` are ignored.
+
+### Size
+- Flash: 492,568 of 516,096 bytes (95.4 %; 2.7.1: 481,584). The RTC HAL is now linked in both builds, plus panel DMA and the lab page.
+- RAM: 782,904 of 786,432 bytes (99.55 %), about 1.5 KB less than 2.7.1.
+
 ## 2.7.1 (beta) — 2026-11-13
 
 2.7.0 with headphone detect fixed. In 2.7.0 the detect state never changed after boot: booted with headphones it never saw them unplugged, booted without it never saw them plugged in.

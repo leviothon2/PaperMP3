@@ -6,7 +6,7 @@ The player's panel code is a fork of the display driver of **InkBoy** (MIT, [git
 
 | Player file | Comes from | State |
 |---|---|---|
-| `drivers/ssd1681_fast/ssd1681_fast.c`, `.h` | display test `components/ssd1681_fast` (InkBoy + `PORT:` changes) | display-test file plus one marked addition: `ssd1681_otp_assume_shown()` |
+| `drivers/ssd1681_fast/ssd1681_fast.c`, `.h` | display test `components/ssd1681_fast` (InkBoy + `PORT:` changes) | display-test file **minus the OTP reference refreshes and command 0x1A (player 2.8.0)** |
 | `drivers/ssd1681_fast/ssd1681_port_stm32.c`, `ssd1681_port.h` | display test | **identical** |
 | `drivers/ssd1681_fast/ssd1681_vendor_tables.h`, `ssd1681_gray_waveform.h` | InkBoy | **identical** (Waveshare tables, see `THIRD_PARTY_NOTICES.md`) |
 | `drivers/inkboy/fast_display.c`, `.h` | InkBoy `main/fast_display.c` | **dithered drive only**: the grayscale paths are removed and the pulse counters are a static object instead of a heap block. The remaining functions are InkBoy's, line for line |
@@ -24,11 +24,11 @@ Why grayscale is left out: InkBoy's planner allocates a 104 KB plan and a 120 KB
 
 ## Rules the front-end keeps (from the display test's DESIGN.md)
 
-1. **One owner.** `drivers/eink.c` holds the only `ssd1681_handle_t`. The fast drive and the factory (OTP) refreshes are never mixed inside a session: switching closes the device (deep sleep, OE low) or goes through the driver's own reset.
+1. **One owner.** `drivers/eink.c` holds the only `ssd1681_handle_t`. 2.8.0: there is only the register drive; the factory (OTP) refreshes were removed.
 2. **InkBoy's limits are not touched:** 2402 activations per power-on, a clean refresh every 2400 scans. `eink.c` renews the session (close, open, clean refresh) 96 scans before the limit when the UI asks for a clean refresh, and 24 scans before it in any case.
-3. **Faults are faults.** Any driver error closes the device; `eink_service()` re-opens it from a hardware reset and draws with the factory waveform. Two failures ask `power_panel_service()` for one rail cycle.
-4. **Known-good path first.** The boot screen is an OTP full refresh. After a fault / brownout / watchdog restart the fast drive stays off for that boot.
-5. **USB guard.** While `usb_app_state()` is PROMPT, MSC or DAC the UI calls `eink_force_classic(true)`: a running burst is finished, the device is reset and only factory waveforms are used. This is the condition under which the register waveform hung 2.5.1–2.6.2; the display test (no USB stack) could not reproduce or clear it.
+3. **Faults are faults.** Any driver error closes the device; `eink_service()` re-opens it from a hardware reset with a clean (register) refresh. Two failures ask `power_panel_service()` for one rail cycle.
+4. **2.8.0: no factory-waveform path.** The boot screen is the clean refresh; after a fault restart the register drive is used as usual (the restart is in `/crashlog.txt`).
+5. **2.8.0: no USB guard.** USB screens use the register drive. The 2.5.1–2.6.2 hang happened under exactly this condition and was never isolated; if it returns, the crash log names the step and the context (`ctx=...usb:msc`).
 6. **No command outside the driver.** `eink.c` sends nothing itself; `tools/check_safety.py` enforces it together with InkBoy's command whitelist (0x30, the OTP-programming command, appears nowhere).
 7. **Audio and USB keep running** from the driver's wait loops (BUSY waits and millisecond delays) through `eink_set_idle_hook()`, never from inside an SPI transfer.
 
@@ -37,10 +37,10 @@ Why grayscale is left out: InkBoy's planner allocates a 104 KB plan and a 120 KB
 ```
 ui_poll()          draws into the framebuffer (1 = white, the driver's own format)
 eink_refresh_partial()
-    no session yet  ->  OTP partial (screen visible in ~0.4 s), session start queued
+    no session yet  ->  clean refresh (starts the session)
     session open    ->  fast_display_update(): ONE ~20 ms scan, returns
 eink_service()     every main-loop lap: the next scan while pixels are pending
-                   (8 pulses + 1 HOLD scan), boosters off 750 ms after the last
+                   (8 pulses + 1 HOLD scan), boosters off 750 ms after the last (150 ms after a lone bar or status update, 2.8.0)
 ```
 
 Keys, the decoder and USB are serviced between scans. A frame drawn while a burst is running just replaces the target; pixels that are mid-transition keep their count (InkBoy's drive counters).
@@ -54,6 +54,6 @@ Keys, the decoder and USB are serviced between scans. A frame drawn while a burs
 ## Things only the board can answer
 
 - Whether the fast drive is stable with audio playing (the display test had no audio): watch **About → faults** and `/crashlog.txt`.
-- Whether the fast drive can be allowed during USB modes. To try it, remove the `eink_force_classic()` call in `ui_poll()`.
+- Whether the register drive is stable in USB modes (2.8.0 uses it there; see rule 5).
 - Ghosting between clean refreshes with real album art, and the best **Full refresh** setting.
-- Battery cost per song change against the classic drive (the display test's NOW PLAYING TEST measures this per method).
+- Battery cost per song change (the display test's NOW PLAYING TEST measures this per method).

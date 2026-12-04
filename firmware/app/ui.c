@@ -61,6 +61,8 @@
 #include "../drivers/eink.h"
 #include "../drivers/npm1300.h"
 #include "../drivers/cs43131.h"
+#include "powerlab.h"
+#include "clock.h"
 #include "../assets/font.h"
 #include "stm32u5xx_hal.h"
 
@@ -82,6 +84,7 @@ typedef enum {
     SCR_TIMER,                      /* sleep-timer duration                */
     SCR_REMOVE,                     /* "remove from playlist?"             */
     SCR_ABOUT,                      /* versions, SD, panel, battery        */
+    SCR_POWERLAB,                   /* 2.8.0: power features + counters    */
 } screen_t;
 
 typedef enum {
@@ -192,7 +195,6 @@ static int s_usb_sel;
  * Full refresh (often / normal / rarely). Classic drive: OTP partials,
  * as before. Fast drive: bursts; the driver's own 2400-scan limit comes
  * on top (eink_clean_due).                                               */
-static const uint16_t k_budget_classic[3] = { 8, 30, 120 };
 static const uint16_t k_budget_fast[3]    = { 40, 120, 250 };
 
 static void go(screen_t scr)
@@ -265,6 +267,7 @@ static const char *screen_title(void)
     case SCR_TIMER:          return "Sleep timer";
     case SCR_REMOVE:         return "Remove song";
     case SCR_ABOUT:          return "About";
+    case SCR_POWERLAB:       return "Power lab";
     }
     return "";
 }
@@ -648,6 +651,7 @@ static void main_row(int idx, row_t *r)
 
 static void browse_push(browse_t kind, uint16_t param);
 static void settings_open(void);
+static void powerlab_open(void);
 
 static void main_activate(void)
 {
@@ -934,18 +938,16 @@ static void browse_activate(void)
 }
 
 /* ---- device settings ---------------------------------------------------------------------------- *
- * One list with compact section headers. The rows are built per drive:
- * the fast drive offers ink strength and edge clean-up, the classic drive
- * its menu-refresh style.                                                */
+ * One list with compact section headers.                                 */
 
 typedef enum {
-    SEC_DISPLAY, SET_HIGHLIGHT, SET_TEXT, SET_DARK, SET_ART, SET_DRIVE, SET_ANIM,
-    SET_INK, SET_HALO, SET_REFRESH,
-    SEC_PLAYBACK, SET_EQ, SET_GAPLESS, SET_REPEAT, SET_HP, SET_SPEED,
+    SEC_DISPLAY, SET_HIGHLIGHT, SET_TEXT, SET_DARK, SET_ART, SET_ANIM,
+    SET_INK, SET_HALO,
+    SEC_PLAYBACK, SET_EQ, SET_GAPLESS, SET_REPEAT, SET_HP, SET_HIGHZ, SET_SPEED,
     SEC_TIMER, SET_TIMER_FADE, SET_TIMER_SONG,
     SEC_CONTROLS, SET_QUICK, SET_DOUBLE, SET_ON_PRESS, SET_LONG,
     SEC_POWER, SET_SLEEP, SET_USB, SET_CHARGE, SET_NO_NTC, SET_CHARGER, SET_FUEL,
-    SEC_SYSTEM, SET_LIBRARY, SET_FIRMWARE, SET_ABOUT,
+    SEC_SYSTEM, SET_LIBRARY, SET_POWERLAB, SET_FIRMWARE, SET_ABOUT,
     SET_ID_COUNT
 } set_id_t;
 
@@ -960,19 +962,8 @@ static bool set_is_section(set_id_t id)
 
 static void settings_build(void)
 {
-    bool fast = settings_get()->drive == 0;
     s_set_n = 0;
-    for (int id = 0; id < SET_ID_COUNT; id++) {
-        if ((id == SET_INK || id == SET_HALO) && !fast) continue;
-        if (id == SET_REFRESH && fast) continue;
-        s_set_rows[s_set_n++] = (uint8_t)id;
-    }
-}
-
-static int settings_index_of(set_id_t id)
-{
-    for (int i = 0; i < s_set_n; i++) if (s_set_rows[i] == id) return i;
-    return 0;
+    for (int id = 0; id < SET_ID_COUNT; id++) s_set_rows[s_set_n++] = (uint8_t)id;
 }
 
 static const uint16_t k_charge_opts[SETTINGS_CHARGE_COUNT] = SETTINGS_CHARGE_OPTS;
@@ -1009,20 +1000,18 @@ static void settings_row(int idx, row_t *r)
     case SET_TEXT:       row_set(r, "Text size");      row_val(r, k_text_sizes[c->text_size]); return;
     case SET_DARK:       row_set(r, "Dark mode");      row_val(r, k_on_off[c->dark_mode]);     return;
     case SET_ART:        row_set(r, "Album art");      row_val(r, k_on_off[c->album_art]);     return;
-    case SET_DRIVE:      row_set(r, "Display drive");
-                         row_val(r, c->drive ? "classic" : eink_safe_classic_on() ? "fast (off)" : "fast"); return;
     case SET_ANIM:       row_set(r, "Full refresh");
                          row_val(r, (const char *[]){ "often", "normal", "rarely" }[c->anim_speed]); return;
     case SET_INK:        row_set(r, "Ink strength");   snprintf(v, sizeof v, "%u", c->ink - 3u); break;
     case SET_HALO:       row_set(r, "Edge clean-up");
                          row_val(r, (const char *[]){ "off", "1 px", "2 px" }[c->halo]);        return;
-    case SET_REFRESH:    row_set(r, "Menu refresh");   row_val(r, c->menu_refresh ? "classic" : "gentle"); return;
 
     case SET_EQ:         row_set(r, "Equaliser");      row_val(r, eq_preset_name(c->eq_preset)); return;
     case SET_GAPLESS:    row_set(r, "Gapless");        row_val(r, k_on_off[c->gapless]);       return;
     case SET_REPEAT:     row_set(r, "Repeat");
                          row_val(r, (const char *[]){ "off", "all", "one" }[c->repeat]);        return;
     case SET_HP:         row_set(r, "Headphone detect"); row_val(r, k_on_off[c->hp_detect]);   return;
+    case SET_HIGHZ:      row_set(r, "Headphones");     row_val(r, c->hp_highz ? "600+ ohm" : "IEM/portable"); return;
     case SET_SPEED:      row_set(r, "Podcast speed");  speed_text(v, sizeof v);                break;
 
     case SET_TIMER_FADE: row_set(r, "Fade out");
@@ -1047,6 +1036,9 @@ static void settings_row(int idx, row_t *r)
     case SET_FUEL:       row_set(r, "Battery %");      row_val(r, k_on_off[c->fuel_gauge]);    return;
 
     case SET_LIBRARY:    row_set(r, "Rebuild library"); return;
+    case SET_POWERLAB:   row_set(r, "Power lab");
+                         if (pl_quarantined()) row_val(r, "! check");
+                         return;
     case SET_FIRMWARE:   row_set(r, "Firmware");       row_val(r, fwu_running_version());      return;
     case SET_ABOUT:      row_set(r, "About");          return;
     case SET_ID_COUNT:   break;
@@ -1089,14 +1081,6 @@ static void settings_activate(void)
         s_want_full = s_want_real_full = true;  /* every pixel flips      */
         break;
     case SET_ART:     c->album_art = !c->album_art;               break;
-    case SET_DRIVE:
-        c->drive = !c->drive;
-        eink_safe_classic(false);               /* the user has decided   */
-        settings_apply_display();
-        settings_build();                       /* rows differ per drive  */
-        s_sel = settings_index_of(SET_DRIVE);
-        s_want_full = s_want_real_full = true;  /* new drive starts clean */
-        break;
     case SET_ANIM:    c->anim_speed = (uint8_t)((c->anim_speed + 1) % 3); break;
     case SET_INK:
         s_scr = SCR_SETTING_ADJUST;
@@ -1105,7 +1089,6 @@ static void settings_activate(void)
         c->halo = (uint8_t)((c->halo + 1) % 3);
         eink_set_halo(c->halo);
         break;
-    case SET_REFRESH: c->menu_refresh = !c->menu_refresh;         break;
 
     case SET_EQ:
         s_eq_band = 0;
@@ -1114,6 +1097,14 @@ static void settings_activate(void)
     case SET_GAPLESS: c->gapless = !c->gapless;                   break;
     case SET_REPEAT:  c->repeat = (uint8_t)((c->repeat + 1) % 3); break;
     case SET_HP:      c->hp_detect = !c->hp_detect;               break;
+    case SET_HIGHZ:
+        /* CS43131 high-voltage class-H mode: written while the amp is
+         * off, so it applies from the next song / after a pause.         */
+        c->hp_highz = !c->hp_highz;
+        cs43131_set_hv(c->hp_highz);
+        pl_event(PLE_HV, c->hp_highz);
+        ui_toast(c->hp_highz ? "High-Z: only 600+ ohm" : "IEM / portable mode");
+        break;
     case SET_SPEED:
         c->pod_speed = (uint8_t)((c->pod_speed + 1) % SETTINGS_SPEED_COUNT);
         player_speed_changed();
@@ -1157,20 +1148,24 @@ static void settings_activate(void)
             c->charge_ma = BATT_CHARGE_MA_NO_NTC_MAX;
         npm1300_set_no_ntc(c->no_thermistor);
         npm1300_set_charge_current(c->charge_ma);
-        s_batt_last_poll = HAL_GetTick() - 10000u;   /* re-read charging */
+        s_batt_last_poll = HAL_GetTick() - 60000u;   /* re-read charging */
         break;
     case SET_CHARGER:               /* read-only: just refresh the row   */
         break;
     case SET_FUEL:
         c->fuel_gauge = !c->fuel_gauge;
         fuelgauge_enable(c->fuel_gauge, c->batt_mah);
-        s_batt_last_poll = HAL_GetTick() - 10000u;   /* redraw the icon   */
+        s_batt_last_poll = HAL_GetTick() - 60000u;   /* redraw the icon   */
         s_batt_last_draw = 0;
         break;
     case SET_LIBRARY:
         if (!settings_mounted()) { ui_toast("No SD card"); return; }
         library_rebuild();
         ui_toast("Rebuilding library");
+        return;
+    case SET_POWERLAB:
+        s_sel = 1; s_top = 0;
+        powerlab_open();
         return;
     case SET_FIRMWARE:
         fw_screen_open();
@@ -1404,10 +1399,8 @@ static void draw_about(void)
     gfx_text_ellipsis(&font_ui11, 6, y, 188, l, GFX_BLACK);        y += 15;
 
     const eink_stats_t *e = eink_stats();
-    snprintf(l, sizeof l, "Display: %s%s", eink_drive() == EINK_DRIVE_FAST ? "fast" : "classic",
-             eink_failed() ? ", NOT ANSWERING" :
-             eink_safe_classic_on() ? " (classic after a fault)" :
-             (eink_drive() == EINK_DRIVE_FAST && !eink_fast_active()) ? " (classic for USB)" : "");
+    snprintf(l, sizeof l, "Display: %s, clock %s", eink_failed() ? "NOT ANSWERING" : "ok",
+             clk_mode() == CLK_BOOST ? "160 MHz" : settings_get()->pl_cruise ? "40 MHz" : "48 MHz");
     gfx_text_ellipsis(&font_ui11, 6, y, 188, l, GFX_BLACK);        y += 15;
     snprintf(l, sizeof l, "Scans %lu, since clean %lu", (unsigned long)e->scans,
              (unsigned long)e->since_clean);
@@ -1437,6 +1430,176 @@ static void draw_about(void)
              (unsigned long)s_npods);
     gfx_text_ellipsis(&font_ui11, 6, y, 188, l, GFX_BLACK);
     gfx_text(&font_ui11, 6, 183, "play = refresh, back = exit", GFX_DARK);
+}
+
+/* ---- power lab (2.8.0) ----------------------------------------------------------------------------- *
+ * Each power feature on its own switch, the knobs, a few actions, and the
+ * counters since the last /powerlab.csv row. A quarantined feature (it
+ * was running when the player crashed) shows "QUARANTINED"; choosing it
+ * clears the quarantine and switches it on again.                        */
+
+enum {
+    PLR_SEC_FEAT = 0,
+    PLR_FEAT0,                                       /* PL_COUNT rows       */
+    PLR_SEC_SET = PLR_FEAT0 + PL_COUNT,
+    PLR_SET0,                                        /* PLP_COUNT rows      */
+    PLR_SEC_ACT = PLR_SET0 + PLP_COUNT,
+    PLR_ALL_ON, PLR_ALL_OFF, PLR_CLEAR_Q, PLR_ROW_NOW, PLR_RESET,
+    PLR_SEC_CNT,
+    PLR_C_LS, PLR_C_WAKE, PLR_C_WAKE2, PLR_C_CLK, PLR_C_CLK2, PLR_C_PWM, PLR_C_HSI, PLR_C_PANEL,
+    PLR_C_CODEC, PLR_C_DMA,
+    PLR_COUNT
+};
+
+static const char *const k_pl_params[PLP_COUNT] = {
+    "DAC off after pause", "Progress bar step", "Battery poll", "Sleep heartbeat", "Cruise clock"
+};
+
+static row_kind_t powerlab_kind(int idx)
+{
+    return (idx == PLR_SEC_FEAT || idx == PLR_SEC_SET || idx == PLR_SEC_ACT || idx == PLR_SEC_CNT)
+           ? ROW_SECTION : ROW_ITEM;
+}
+
+static void pml(char *b, int n, uint32_t part, uint32_t whole)
+{
+    uint32_t p = whole ? (uint32_t)((uint64_t)part * 1000u / whole) : 0u;
+    if (p > 1000u) p = 1000u;
+    snprintf(b, n, "%u.%u%%", (unsigned)(p / 10u) % 1000u, (unsigned)(p % 10u));
+}
+
+static void powerlab_row(int idx, row_t *r)
+{
+    char v[24] = "";
+    pl_stats_t *st = pl_stats();
+    uint32_t win = HAL_GetTick() - st->window_t0;
+    if (idx >= PLR_FEAT0 && idx < PLR_FEAT0 + PL_COUNT) {
+        pl_feature_t f = (pl_feature_t)(idx - PLR_FEAT0);
+        row_set(r, pl_name(f));
+        row_val(r, (pl_quarantined() & (1u << f)) ? "QUARANT." :
+                   (settings_get()->lab_mask & (1u << f)) ? "on" : "off");
+        return;
+    }
+    if (idx >= PLR_SET0 && idx < PLR_SET0 + PLP_COUNT) {
+        row_set(r, k_pl_params[idx - PLR_SET0]);
+        row_val(r, pl_param_text(idx - PLR_SET0, v, sizeof v));
+        return;
+    }
+    switch (idx) {
+    case PLR_SEC_FEAT: row_set(r, "FEATURES");         return;
+    case PLR_SEC_SET:  row_set(r, "SETTINGS");         return;
+    case PLR_SEC_ACT:  row_set(r, "ACTIONS");          return;
+    case PLR_SEC_CNT:  row_set(r, "SINCE LAST CSV ROW"); return;
+    case PLR_ALL_ON:   row_set(r, "All features on");  return;
+    case PLR_ALL_OFF:  row_set(r, "All off (= 2.7.1)"); return;
+    case PLR_CLEAR_Q:  row_set(r, "Clear quarantine");
+                       if (pl_quarantined()) { snprintf(v, sizeof v, "%04X", pl_quarantined()); break; }
+                       return;
+    case PLR_ROW_NOW:  row_set(r, "Write CSV row now"); return;
+    case PLR_RESET:    row_set(r, "Reset counters");   return;
+    case PLR_C_LS: {
+        char p[16];
+        pml(p, sizeof p, st->ls_ms, win);
+        snprintf(r->text, sizeof r->text, "Light sleep %s", p);
+        snprintf(v, sizeof v, "%lu x", (unsigned long)st->ls_n);
+        break;
+    }
+    case PLR_C_WAKE:
+        row_set(r, "Wakes key/hp/rtc");
+        snprintf(v, sizeof v, "%lu/%lu/%lu", (unsigned long)st->wake_btn,
+                 (unsigned long)st->wake_codec, (unsigned long)st->wake_rtc);
+        break;
+    case PLR_C_WAKE2:
+        row_set(r, "Wakes pmic/sd/?");
+        snprintf(v, sizeof v, "%lu/%lu/%lu", (unsigned long)st->wake_pmic,
+                 (unsigned long)st->wake_sdcd, (unsigned long)st->wake_other);
+        break;
+    case PLR_C_CLK: {
+        char p[16];
+        pml(p, sizeof p, st->boost_ms, win);
+        snprintf(r->text, sizeof r->text, "160 MHz %s", p);
+        snprintf(v, sizeof v, "%s", clk_mode() == CLK_BOOST ? "now 160" :
+                 settings_get()->pl_cruise ? "now 40" : "now 48");
+        break;
+    }
+    case PLR_C_CLK2:
+        row_set(r, "Clock sw/fail/gov");
+        snprintf(v, sizeof v, "%lu/%lu/%lu", (unsigned long)st->clk_switches,
+                 (unsigned long)st->clk_fails, (unsigned long)st->gov_boosts);
+        break;
+    case PLR_C_PWM: {
+        char p[16];
+        pml(p, sizeof p, st->pwm_ms, win);
+        snprintf(r->text, sizeof r->text, "BUCK1 PWM %s", p);
+        snprintf(v, sizeof v, "%lu/%lu F", (unsigned long)st->pwm_switches, (unsigned long)st->pwm_fails);
+        break;
+    }
+    case PLR_C_HSI: {
+        char p[16];
+        pml(p, sizeof p, st->hsi48_ms, win);
+        snprintf(r->text, sizeof r->text, "HSI48 %s", p);
+        snprintf(v, sizeof v, "%lu/%lu F", (unsigned long)st->hsi48_starts, (unsigned long)st->hsi48_fails);
+        break;
+    }
+    case PLR_C_PANEL: {
+        char p[16];
+        pml(p, sizeof p, st->panel_analog_ms, win);
+        snprintf(r->text, sizeof r->text, "Boosters %s", p);
+        break;
+    }
+    case PLR_C_CODEC:
+        snprintf(r->text, sizeof r->text, "Codec stby %lu", (unsigned long)st->codec_stby_n);
+        snprintf(v, sizeof v, "%s%s", cs43131_clocks_on() ? "xtal on" : "xtal off",
+                 st->codec_fails ? " F" : "");
+        break;
+    case PLR_C_DMA:
+        snprintf(r->text, sizeof r->text, "Panel DMA %lu", (unsigned long)st->dma_xfers);
+        snprintf(v, sizeof v, "%lu F", (unsigned long)st->dma_fails);
+        break;
+    default:
+        return;
+    }
+    row_val(r, v);
+}
+
+static void powerlab_open(void)
+{
+    pl_stats_flush();
+    go(SCR_POWERLAB);
+}
+
+static void powerlab_activate(void)
+{
+    settings_t *c = settings_get();
+    int idx = s_sel;
+    if (idx >= PLR_FEAT0 && idx < PLR_FEAT0 + PL_COUNT) {
+        uint16_t bit = (uint16_t)(1u << (idx - PLR_FEAT0));
+        if (pl_quarantined() & bit) {
+            /* Back on deliberately: only this feature leaves quarantine.  */
+            uint16_t q = pl_quarantined() & (uint16_t)~bit;
+            pl_clear_quarantine();
+            for (int f = 0; f < PL_COUNT; f++)
+                if (q & (1u << f)) c->lab_mask &= (uint16_t)~(1u << f);   /* keep the rest off */
+            c->lab_mask |= bit;
+        } else {
+            c->lab_mask ^= bit;
+        }
+    } else if (idx >= PLR_SET0 && idx < PLR_SET0 + PLP_COUNT) {
+        pl_param_next(idx - PLR_SET0);
+    } else switch (idx) {
+    case PLR_ALL_ON:  c->lab_mask = PL_MASK_ALL;  break;
+    case PLR_ALL_OFF: c->lab_mask = 0;            break;
+    case PLR_CLEAR_Q:
+        /* Quarantined features come back as they are set in the mask.     */
+        pl_clear_quarantine();
+        break;
+    case PLR_ROW_NOW: pl_write_row_now(); ui_toast("CSV row queued"); s_dirty = true; return;
+    case PLR_RESET:   pl_stats_reset(); s_dirty = true; return;
+    default:          pl_stats_flush(); s_dirty = true; return;   /* counters: refresh */
+    }
+    settings_save();
+    pl_features_changed();
+    s_dirty = true;
 }
 
 /* ---- quick menu (2.7.0) --------------------------------------------------------------------------- *
@@ -1871,6 +2034,7 @@ static bool cur_list(list_t *l)
     case SCR_FIRMWARE:      *l = (list_t){ fw_row, NULL, fw_count(), FW_ROWS_FIXED - 1 };   return true;
     case SCR_QUICK:         *l = (list_t){ quick_row, quick_kind, quick_count(), -1 };      return true;
     case SCR_TIMER:         *l = (list_t){ timer_row, NULL, TIMER_ROWS, 0 };                return true;
+    case SCR_POWERLAB:      *l = (list_t){ powerlab_row, powerlab_kind, PLR_COUNT, -1 };    return true;
     case SCR_BROWSE:
         if (!s_nav_n || (browse_needs_lib(nav()->kind) && !library_ready())) return false;
         browse_list(l);
@@ -2008,6 +2172,12 @@ void ui_handle_button(const btn_event_t *ev)
         if (is(ev, BTN_SW3, BTN_EV_SHORT) || is_back(ev)) fw_screen_open();
         break;
 
+    case SCR_POWERLAB:
+        nav_keys(ev);
+        if (is(ev, BTN_SW1, BTN_EV_SHORT)) powerlab_activate();
+        if (is_back(ev)) back_to_settings();
+        break;
+
     case SCR_ABOUT:
         if (is(ev, BTN_SW1, BTN_EV_SHORT)) s_dirty = true;
         if (is(ev, BTN_SW3, BTN_EV_SHORT) || is_back(ev)) back_to_settings();
@@ -2065,7 +2235,7 @@ void ui_splash(void)
     char l[32];
     snprintf(l, sizeof l, "v%s %s", FW_VERSION, FW_CHANNEL);
     center_text(&font_ui11, 100, l, GFX_BLACK);
-    /* Factory waveform: proves the panel before a register LUT is loaded. */
+    /* 2.8.0: the clean (register) refresh; it also starts the session.   */
     eink_boot_screen();
 }
 
@@ -2078,7 +2248,7 @@ void ui_init(bool codec_ok, bool sd_ok)
     s_seen_track_seq  = player_track_seq();
     s_codec_ok = codec_ok;
     s_sel = s_top = 0;
-    s_batt_last_poll = HAL_GetTick() - 10000u;
+    s_batt_last_poll = HAL_GetTick() - 60000u;
     if (!codec_ok || !sd_ok) {
         s_err_msg = !sd_ok ? "No SD card / bad card" : "Audio codec error";
         go(SCR_ERROR);
@@ -2105,7 +2275,7 @@ void ui_after_wake(void)
     s_want_full = false;
     s_force_partial = true;
     s_np_last_fill = -1;
-    s_batt_last_poll = HAL_GetTick() - 10000u;
+    s_batt_last_poll = HAL_GetTick() - 60000u;
     ui_poll();
 }
 
@@ -2113,44 +2283,23 @@ static bool partial_budget_spent(void)
 {
     uint8_t a = settings_get()->anim_speed;
     if (a > 2) a = 1;
-    if (eink_fast_active())
-        return s_partials_since_full >= k_budget_fast[a] || eink_clean_due();
-    return s_partials_since_full >= k_budget_classic[a];
+    return s_partials_since_full >= k_budget_fast[a] || eink_clean_due();
 }
 
-/* Refresh policy.
- *   Fast drive (2.7.0): every change - cursor step, new screen, new song
- *     with its art - is a scan burst without a flash. A clean (flashing)
- *     refresh runs when the Full refresh budget is spent, when the driver
- *     nears its 2400-scan limit, and where every pixel changes anyway
- *     (dark mode, drive change).
- *   Classic drive (2.6.3 rules): Now Playing gets a full refresh on entry
- *     and on a track change; menus change screen with a partial plus a
- *     reinforcing pass ("gentle") or a full refresh ("classic"); a full
- *     refresh when the budget runs out. The OTP hot-weather "fast full" is
- *     no longer used: the display test measured it slower than the normal
- *     full on this panel.                                                 */
+/* Refresh policy (2.8.0: one drive). Every change - cursor step, new
+ * screen, new song with its art - is a scan burst without a flash. A clean
+ * (flashing) refresh runs when the Full refresh budget is spent, when the
+ * driver nears its 2400-scan limit, and where every pixel changes anyway
+ * (dark mode).                                                            */
 static void do_refresh(void)
 {
     bool spent = partial_budget_spent();
-    if (eink_fast_active()) {
-        if (!s_force_partial && (s_want_real_full || spent)) {
-            eink_refresh_full();
-            s_partials_since_full = 0;
-        } else {
-            eink_refresh_partial();
-            s_partials_since_full++;
-        }
-    } else if (s_force_partial || !(s_want_full || spent)) {
-        eink_refresh_partial();
-        s_partials_since_full++;
-    } else if (s_scr == SCR_NOW_PLAYING || settings_get()->menu_refresh ||
-               spent || s_want_real_full) {
+    if (!s_force_partial && (s_want_real_full || spent)) {
         eink_refresh_full();
         s_partials_since_full = 0;
     } else {
-        eink_refresh_partial_clean();
-        s_partials_since_full += 2;
+        eink_refresh_partial();
+        s_partials_since_full++;
     }
     s_want_full = s_want_real_full = s_force_partial = false;
 }
@@ -2244,7 +2393,10 @@ static void poll_changes(void)
 
 static void poll_battery(uint32_t now)
 {
-    if (now - s_batt_last_poll < 10000) return;
+    /* 2.8.0: Power lab period (30 s default); 10 s at most while charging. */
+    uint32_t period = pl_batt_poll_ms();
+    if (s_batt_chg && period > 10000u) period = 10000u;
+    if (now - s_batt_last_poll < period) return;
     s_batt_last_poll = now;
 
     bool absent = !npm1300_battery_present();
@@ -2255,7 +2407,7 @@ static void poll_battery(uint32_t now)
             s_batt_last_draw = now ? now : 1;
             s_batt_tick = true;
         } else {
-            s_batt_last_poll = now - 8000u;
+            s_batt_last_poll = now - (period > 2000u ? period - 2000u : 0u);
         }
     } else {
         s_absent_votes = 0;
@@ -2281,11 +2433,9 @@ void ui_poll(void)
 {
     uint32_t now = HAL_GetTick();
 
-    /* The register waveforms hung 2.5.1-2.6.2 on exactly these screens and
-     * the cause was never isolated: while a USB prompt or data mode is up
-     * the panel is driven with the factory waveforms.                     */
-    usb_state_t us = usb_app_state();
-    eink_force_classic(us == USB_PROMPT || us == USB_MSC || us == USB_DAC);
+    /* 2.8.0: the USB screens use the register waveforms too (2.7.x drove
+     * them with the factory waveforms after the 2.5.1-2.6.2 hangs; the
+     * crash log names the step if that ever comes back).                  */
     /* Now Playing decides on release (the two skip keys together open the
      * quick menu); lists may act on press.                                */
     buttons_press_mode(s_scr != SCR_NOW_PLAYING);
@@ -2302,9 +2452,11 @@ void ui_poll(void)
     poll_battery(now);
 
     if (s_scr == SCR_NOW_PLAYING && player_state() == PLAYER_PLAYING) {
-        /* Fast drive: each update costs ~9 scans of the driver's 2400 per
-         * clean refresh, so the bar moves in steps of 4 s.                */
-        uint32_t every = eink_fast_active() ? 4000u : 2000u;
+        /* Each update costs ~9 scans of the driver's 2400 per clean
+         * refresh and a booster start. 2.8.0: the step is a Power lab
+         * setting (5, 8 or 10 s; 10 s default), and only drawn when the
+         * bar actually grows by a pixel.                                  */
+        uint32_t every = pl_progress_ms();
         uint32_t pos = player_pos_ms(), len = player_len_ms();
         int fill = gfx_progress_fill_px(np_bar_w(), pos, len ? len : 1);
         if (fill != s_np_last_fill && now - s_np_last_draw >= every) {
@@ -2319,14 +2471,13 @@ void ui_poll(void)
             s_dirty = s_want_full = true;
         } else {
             diag_step(STEP_UI_DRAW);
-            bool fast = eink_fast_active();
             if (s_status_tick || s_batt_tick) draw_status_bar();
             if (s_np_tick && s_scr == SCR_NOW_PLAYING) draw_transport();
-            /* One refresh for whatever changed. Classic: an OTP partial
-             * counts toward the budget. Fast: only the changed pixels are
-             * driven and the scan limit is the driver's.                  */
+            /* One refresh for whatever changed; only the changed pixels
+             * are driven. 2.8.0: a lone update, so the boosters may go off
+             * soon after it (Power lab "Short booster tail").             */
+            eink_next_update_short();
             eink_refresh_partial();
-            if (!fast) s_partials_since_full++;
             s_batt_tick = s_np_tick = s_status_tick = false;
             s_last_refresh = HAL_GetTick();
             return;
@@ -2345,6 +2496,7 @@ void ui_poll(void)
     case SCR_FIRMWARE:
     case SCR_QUICK:
     case SCR_TIMER:
+    case SCR_POWERLAB:
         if (cur_list(&l)) draw_list(&l);
         break;
     case SCR_SETTING_ADJUST: draw_adjust();                            break;

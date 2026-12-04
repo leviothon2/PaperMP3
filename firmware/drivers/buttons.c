@@ -165,6 +165,20 @@ bool buttons_any_pressed(void)
 
 btn_reboot_t buttons_reboot_request(void) { return s_reboot_req; }
 
+/* 2.8.0-powerlab: nothing for the 1 ms sampler to do - no key down (raw
+ * or debounced), no debounce or double-press window open, no event
+ * waiting. Only then may the CPU stop (SysTick stops in Stop 2).         */
+bool buttons_idle(void)
+{
+    if (s_evq_r != s_evq_w || s_reboot_req || s_chord_start || s_nav_chord_start) return false;
+    for (int b = 0; b < BTN_COUNT; b++) {
+        const volatile btn_state_t *st = &s_st[b];
+        if (raw_pressed((btn_id_t)b) || st->integrator || st->stable || st->short_pending)
+            return false;
+    }
+    return true;
+}
+
 void buttons_init(void)
 {
     __HAL_RCC_GPIOB_CLK_ENABLE();
@@ -328,9 +342,10 @@ void buttons_tick_1ms(void)
         s_chord_start = 0;
     }
 
-    /* Main loop didn't act (hung): reset from here.                      */
+    /* Main loop didn't act (hung): reset from here. 2.8.0: recorded as a
+     * hang, with the step the firmware was stuck in (crashlog.txt).      */
     if (s_reboot_req && now - s_reboot_req_t >= REBOOT_GRACE_MS) {
-        diag_note_reset(DIAG_RESET_CHORD);      /* 2.6.0: DFU chord = reset */
+        diag_note_reset(DIAG_RESET_HANG);
         NVIC_SystemReset();
     }
 }

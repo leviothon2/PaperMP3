@@ -28,6 +28,8 @@
 #include "diag.h"
 #include "podcast.h"
 #include "library.h"
+#include "powerlab.h"
+#include "clock.h"
 #include "../audio/timestretch.h"
 #include "../audio/decoder.h"
 #include "../audio/dsd.h"
@@ -41,7 +43,9 @@
 extern volatile bool g_codec_irq_pending;   /* stm32u5xx_it.c             */
 extern volatile bool g_sd_cd_changed;
 
-#define PAUSE_OUTPUT_OFF_MS  30000u  /* paused this long: DAC + SAI off    */
+/* 2.8.0: paused this long -> DAC + SAI off: Power lab setting, 5 s by
+ * default (2.7.1: 30 s; the DAC draws ~26 mW for all of that time).      */
+#define PAUSE_OUTPUT_OFF_MS  pl_pause_off_ms()
 #define STALL_MS              1500u  /* PLAYING but the DAC takes nothing  */
 
 static player_state_t s_state = PLAYER_STOPPED;
@@ -75,6 +79,9 @@ static bool           s_gap_skip;           /* ...or the next entry failed:
                                                advance normally then      */
 static bool           s_tags_pending;       /* opened gaplessly: tags/art
                                                still to read              */
+/* 2.8.0-powerlab: cruise-clock governor                                  */
+static bool           s_gov_armed;          /* ring reached half once      */
+static bool           s_gov_boost;          /* this track needs boost      */
 /* 2.7.0                                                                   */
 static bool           s_is_pod;             /* context = /Podcasts list   */
 static uint32_t       s_pod_note_t;         /* last periodic position note */
@@ -158,6 +165,7 @@ static bool open_track(uint32_t pos, bool with_tags)
 {
     close_decoder();               /* output is the caller's decision      */
     s_is_dsd = false;
+    s_gov_armed = s_gov_boost = false;
 
     if (!playlist_track(pos, s_path, sizeof s_path)) return false;
     s_track_pos = pos;
@@ -784,6 +792,18 @@ void player_poll(void)
      * track (already open) must not be decoded at the old rate.          */
     bool eos = s_gap_wait ? false : pump();
 
+    /* 2.8.0 governor: at the cruise clock the ring must stay well filled.
+     * Armed once it has reached its half-full mark; if it then falls
+     * below 120 ms the decoder can't keep up at 48 MHz, so this track
+     * runs boosted (and the log says so).                                 */
+    if (!pipe_hungry()) s_gov_armed = true;
+    if (s_gov_armed && !s_gov_boost && !eos && !s_gap_wait &&
+        clk_mode() == CLK_CRUISE && pipe_buffered_ms() < 120u) {
+        s_gov_boost = true;
+        pl_stats()->gov_boosts++;
+        pl_event(PLE_GOV_BOOST, (uint16_t)pipe_buffered_ms());
+    }
+
     /* ---- gapless (2.6.0) ---------------------------------------------- */
     if (s_gap_wait) {
         /* Previous track's tail is still in the ring; the next one needs a
@@ -841,6 +861,21 @@ void player_poll(void)
         changed(true);
     }
     s_in_poll = false;
+}
+
+/* 2.8.0: does playback need the 160 MHz clock? Cruise (48 MHz) is only
+ * for plain MP3 / FLAC / WAV up to 48 kHz played bit-perfect: no EQ, no
+ * rate conversion, no podcast speed change, no DSD, no AAC or Opus (their
+ * decoders are the heavy ones) - and not once the governor has seen the
+ * ring run low on this track.                                            */
+bool player_needs_boost(void)
+{
+    if (s_state != PLAYER_PLAYING) return false;
+    if (s_gov_boost || s_is_dsd || ts_active()) return true;
+    if (pipe_mode() != PIPE_IDLE && !pipe_bit_perfect()) return true;
+    if (s_dinfo.sample_rate > 48000u) return true;
+    dec_format_t f = dec_format_from_path(s_path);
+    return !(f == DEC_FMT_MP3 || f == DEC_FMT_FLAC || f == DEC_FMT_WAV);
 }
 
 bool player_busy(void)

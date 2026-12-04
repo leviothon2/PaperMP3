@@ -24,5 +24,9 @@ typedef unsigned UBaseType_t;
 void port_delay_ms(uint32_t ms);
 /* Called repeatedly while port_delay_ms() waits (e.g. housekeeping).   */
 void port_set_idle_hook(void (*hook)(void));
+/* 2.8.0-powerlab: WFI if the "sleep in waits" feature allows it (thread
+ * mode, interrupts enabled). port_idle_wfi() is weak (false) here.      */
+bool port_idle_wfi(void);
+void port_wfi_if_allowed(void);
 
 #endif /* FREERTOS_H */

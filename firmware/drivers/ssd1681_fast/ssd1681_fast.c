@@ -31,7 +31,6 @@ enum {
     CMD_Y_WINDOW = 0x45, CMD_X_CURSOR = 0x4e, CMD_Y_CURSOR = 0x4f,
     CMD_VENDOR_GATE = 0x03, CMD_VENDOR_SOURCE = 0x04, CMD_VENDOR_VCOM = 0x2c,
     CMD_VENDOR_PARTIAL = 0x37, CMD_VENDOR_END = 0x3f,
-    CMD_TEMPERATURE_WRITE = 0x1a, /* PORT: volatile temperature register, OTP reference refreshes only */
 };
 /* PORT: pins live in board.h / ssd1681_port_stm32.c. */
 #define BUSY_TIMEOUT_MS 10000
@@ -88,7 +87,6 @@ static esp_err_t send_command(struct ssd1681_device *d, uint8_t command)
     case CMD_Y_WINDOW: case CMD_X_CURSOR: case CMD_Y_CURSOR:
     case CMD_VENDOR_GATE: case CMD_VENDOR_SOURCE: case CMD_VENDOR_VCOM:
     case CMD_VENDOR_PARTIAL: case CMD_VENDOR_END:
-    case CMD_TEMPERATURE_WRITE: /* PORT */
         break;
     default: return ESP_ERR_NOT_SUPPORTED;
     }
@@ -661,127 +659,10 @@ esp_err_t ssd1681_destroy(ssd1681_handle_t d)
     return result;
 }
 
-/* ===================================================================================================
- * PORT (STM32U575 fork): OTP reference refreshes.
- *
- * The MP3 player firmware (2.5.0 stable .. 2.6.6) drives this panel only with the waveforms burned
- * into the panel's OTP. These calls reproduce its three refreshes exactly, so the display-test
- * firmware can put them side by side with InkBoy's register-loaded waveforms on the same glass:
- *   - otp_full:      0x22 = 0xF7 (clock+analog on, load temperature + mode-1 LUT, display, off)
- *   - otp_fast_full: temperature register forced to 100 C (0x1A), 0x22 = 0x91 then 0xC7: the OTP's
- *                    hot-weather mode-1 waveform (GDEY0154D67 "fast refresh", ~1.5 s)
- *   - otp_partial:   0x22 = 0xFC (mode-2 LUT, boosters left on), RED RAM = image on the glass
- * They share the command whitelist and fault handling above. No LUT is written (0x32 unused here),
- * so they also serve as the "known good" baseline when a register waveform misbehaves. Each call
- * leaves the InkBoy vendor state cleared: a fast mode needs ssd1681_vendor_full() again afterwards.
- * =================================================================================================== */
-
-static esp_err_t otp_prepare(struct ssd1681_device *d)
-{
-    ESP_RETURN_ON_ERROR(wait_idle(d), TAG, "otp while busy");
-    if (d->vendor_profile || d->vendor_partial) {
-        /* A register LUT is loaded: a hardware reset restores the OTP path. */
-        ESP_RETURN_ON_ERROR(vendor_reset(d, true), TAG, "otp reset");
-        const uint8_t output[] = {199, 0, 0};
-        ESP_RETURN_ON_ERROR(reg_write(d, CMD_DRIVER_OUTPUT, output, sizeof(output)), TAG, "otp gates");
-        ESP_RETURN_ON_ERROR(reg_byte(d, CMD_ENTRY, 0x03), TAG, "otp entry");
-        ESP_RETURN_ON_ERROR(reg_byte(d, CMD_TEMPERATURE, 0x80), TAG, "otp temperature");
-        d->analog_on = false;
-    }
-    d->vendor_profile = d->vendor_partial = false;
-    d->vendor_keep_power = d->vendor_mixed = false;
-    d->vendor_g0_frames = 15;
-    d->gray_frame_rate = 2;
-    d->gray_strength = d->gray_wave_mode = 0;
-    heap_caps_free(d->gray_wave_planes); d->gray_wave_planes = NULL;
-    d->vendor_skip_hold_frame = false;
-    d->fast_transport = false;
-    return ESP_OK;
-}
-
-static esp_err_t otp_result(struct ssd1681_device *d, esp_err_t err, bool partial)
-{
-    if (err != ESP_OK) {
-        d->fault = true;
-        (void)ssd1681_power_off(d);
-        return err;
-    }
-    d->full_done = !partial || d->full_done;
-    if (partial) increment_saturated(&d->since_clean);
-    else d->since_clean = 0;
-    return ESP_OK;
-}
-
-static esp_err_t otp_full_run(struct ssd1681_device *d, const uint8_t *frame, int temp_c,
-                              ssd1681_timing_t *timing)
-{
-    ESP_RETURN_ON_ERROR(otp_prepare(d), TAG, "otp prepare");
-    if (d->analog_on) {
-        ssd1681_timing_t power;
-        ESP_RETURN_ON_ERROR(ssd1681_analog_power(d, false, &power), TAG, "otp analog off");
-    }
-    ESP_RETURN_ON_ERROR(reg_byte(d, CMD_BORDER, 0x05), TAG, "otp border");
-    int64_t upload;
-    ESP_RETURN_ON_ERROR(ssd1681_write_frame(d, frame, SSD1681_FRAME_BYTES, false, &upload), TAG, "otp current");
-    ESP_RETURN_ON_ERROR(ssd1681_write_frame(d, frame, SSD1681_FRAME_BYTES, true, &upload), TAG, "otp previous");
-    if (temp_c < 0) return activate(d, 0xf7, timing);
-    /* SSD1681 0x1A: A[11:4] = whole degrees C. 0x91 loads the LUT for that temperature without
-     * re-reading the sensor; the next 0xF7/0xFC reloads the real temperature. */
-    const uint8_t hot[] = {(uint8_t)(temp_c > 127 ? 127 : temp_c), 0};
-    ESP_RETURN_ON_ERROR(reg_write(d, CMD_TEMPERATURE_WRITE, hot, sizeof(hot)), TAG, "otp hot temperature");
-    ssd1681_timing_t load;
-    ESP_RETURN_ON_ERROR(activate(d, 0x91, &load), TAG, "otp hot LUT");
-    return activate(d, 0xc7, timing);
-}
-
-esp_err_t ssd1681_otp_full(ssd1681_handle_t d, const uint8_t *frame, size_t length,
-                           bool fast, ssd1681_timing_t *timing)
-{
-    return ssd1681_otp_full_temp(d, frame, length, fast ? 100 : -1, timing);
-}
-
-esp_err_t ssd1681_otp_full_temp(ssd1681_handle_t d, const uint8_t *frame, size_t length,
-                                int temp_c, ssd1681_timing_t *timing)
-{
-    if (!d || !frame || !timing || length != SSD1681_FRAME_BYTES) return ESP_ERR_INVALID_ARG;
-    *timing = (ssd1681_timing_t){0};
-    if (!d->powered || d->fault || update_limit_reached(d, 0)) return ESP_ERR_INVALID_STATE;
-    increment_saturated(&d->updates);
-    esp_err_t err = otp_full_run(d, frame, temp_c, timing);
-    d->analog_on = false;   /* 0xF7 / 0xC7 end with the analog supply off */
-    return otp_result(d, err, false);
-}
-
-esp_err_t ssd1681_otp_partial(ssd1681_handle_t d, const uint8_t *frame, const uint8_t *shown,
-                              size_t length, ssd1681_timing_t *timing)
-{
-    if (!d || !frame || !shown || !timing || length != SSD1681_FRAME_BYTES) return ESP_ERR_INVALID_ARG;
-    *timing = (ssd1681_timing_t){0};
-    if (!d->powered || d->fault || !d->full_done || d->vendor_profile ||
-        update_limit_reached(d, 1)) return ESP_ERR_INVALID_STATE;
-    increment_saturated(&d->updates);
-    int64_t upload;
-    esp_err_t err = reg_byte(d, CMD_BORDER, 0x80);
-    if (err == ESP_OK) err = ssd1681_write_frame(d, shown, SSD1681_FRAME_BYTES, true, &upload);
-    if (err == ESP_OK) err = ssd1681_write_frame(d, frame, SSD1681_FRAME_BYTES, false, &upload);
-    if (err == ESP_OK) err = activate(d, 0xfc, timing);
-    if (err == ESP_OK) d->analog_on = true;   /* 0xFC leaves the boosters running */
-    return otp_result(d, err, true);
-}
-
-/* PORT (player 2.7.0): the image on the glass is known without an OTP full refresh in this session.
- * The player turns the panel white with a full refresh before every sleep and before the panel's
- * idle deep sleep it has just drawn the image it keeps in RAM; either way the next OTP partial can
- * diff against that image, exactly as the player's own driver did up to 2.6.7 (eink_power_on /
- * eink_wake seeded the RED RAM the same way). No command is sent here: ssd1681_otp_partial()
- * uploads both RAM planes itself. Only valid on a freshly powered device in the OTP profile. */
-esp_err_t ssd1681_otp_assume_shown(ssd1681_handle_t d)
-{
-    if (!d) return ESP_ERR_INVALID_ARG;
-    if (!d->powered || d->fault || d->vendor_profile || d->vendor_partial) return ESP_ERR_INVALID_STATE;
-    d->full_done = true;
-    return ESP_OK;
-}
+/* PORT (player 2.8.0): the OTP reference refreshes (ssd1681_otp_full / _partial / _full_temp /
+ * _assume_shown) that the display test and players 2.7.x carried are removed; the player drives the
+ * panel with the register waveforms only. With them went the one extra command (0x1A, temperature
+ * register write), so the whitelist is InkBoy's own again. */
 
 unsigned ssd1681_update_count(ssd1681_handle_t d) { return d ? d->updates : 0; }
 unsigned ssd1681_since_clean(ssd1681_handle_t d) { return d ? d->since_clean : 0; }

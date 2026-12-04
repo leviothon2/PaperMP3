@@ -13,6 +13,8 @@
 #include "app/power.h"
 #include "app/fuelgauge.h"
 #include "app/fwupdate.h"
+#include "app/powerlab.h"
+#include "Core/Inc/clock.h"
 #include "Core/Inc/diag.h"
 #include "drivers/eink.h"
 #include "drivers/gfx.h"
@@ -36,7 +38,6 @@ volatile uint32_t g_diag_step;
 /* ---- panel mock ---- */
 static uint8_t fb[5000];
 static unsigned n_full, n_partial;
-static bool drive_fast = true, force_classic;
 uint8_t *eink_framebuffer(void) { return fb; }
 void eink_refresh_full(void) { n_full++; }
 void eink_refresh_full_fast(void) { n_full++; }
@@ -51,24 +52,21 @@ void eink_sleep(void) {}
 bool eink_is_asleep(void) { return false; }
 void eink_power_off(void) {}
 void eink_power_on(void) {}
-void eink_set_drive(eink_drive_t d) { drive_fast = d == EINK_DRIVE_FAST; }
-eink_drive_t eink_drive(void) { return drive_fast ? EINK_DRIVE_FAST : EINK_DRIVE_CLASSIC; }
-bool eink_fast_active(void) { return drive_fast && !force_classic; }
-void eink_force_classic(bool on) { force_classic = on; }
+static unsigned n_short;
+void eink_next_update_short(void) { n_short++; }
 void eink_set_ink(uint8_t p) { (void)p; }
 void eink_set_halo(uint8_t r) { (void)r; }
 void eink_set_spi_fast(bool on) { (void)on; }
 bool eink_clean_due(void) { return false; }
 bool eink_failed(void) { return false; }
-void eink_safe_classic(bool on) { (void)on; }
-bool eink_safe_classic_on(void) { return false; }
 const eink_stats_t *eink_stats(void) { static eink_stats_t s = { 412, 388, 21, 1840, 0, 3 }; return &s; }
 
 /* ---- settings mock ---- */
 static settings_t cfg = { .volume = 40, .anim_speed = 1, .album_art = true, .sleep_timeout = 2,
     .charge_ma = 350, .gapless = true, .batt_mah = 700, .ink = 8, .spi_fast = true, .hp_detect = true,
     .pod_speed = 1, .timer_min = 20, .timer_fade_s = 30, .sw1_double = true, .long_ms = 700,
-    .sd_clock_div = 2, .sd_4bit = true };
+    .sd_clock_div = 2, .sd_4bit = true, .lab_mask = PL_MASK_DEFAULT, .pl_pause = 1, .pl_progress = 2,
+    .pl_batt = 3, .pl_tick = 1 };
 settings_t *settings_get(void) { return &cfg; }
 void settings_save(void) {}
 void settings_flush(void) {}
@@ -77,7 +75,55 @@ uint32_t settings_mount_seq(void) { return 1; }
 void settings_apply_eq(void) { eq_configure(cfg.eq_preset != 0, settings_eq_gains()); }
 const int8_t *settings_eq_gains(void) { const int8_t *g = eq_preset_gains(cfg.eq_preset); return g ? g : cfg.eq_custom; }
 void settings_apply_input(void) {}
-void settings_apply_display(void) { drive_fast = cfg.drive == 0; }
+void settings_apply_display(void) { }
+
+/* ---- power lab mock (2.8.0) ---- */
+static uint16_t quar;
+static unsigned n_lab_changes;
+static pl_stats_t lab_st = { .window_t0 = 0, .ls_n = 412, .ls_ms = 81000, .ls_max_ms = 1000, .wake_btn = 37,
+    .wake_rtc = 360, .wake_codec = 1, .clk_switches = 14, .boost_ms = 9000, .pwm_ms = 4200,
+    .pwm_switches = 80, .hsi48_ms = 900, .hsi48_starts = 22, .panel_analog_ms = 3100, .codec_stby_n = 3,
+    .dma_xfers = 640 };
+static const char *const k_pl_names[PL_COUNT] = { "Sleep between keys", "Codec standby",
+    "BUCK1 PWM on demand", "PWM off in playback", "Cruise clock", "Sleep in waits", "Panel DMA",
+    "HSI48 on demand", "Short booster tail" };
+bool pl_on(pl_feature_t f) { return (cfg.lab_mask & (1u << f)) && !(quar & (1u << f)); }
+const char *pl_name(pl_feature_t f) { return k_pl_names[f]; }
+uint16_t pl_quarantined(void) { return quar; }
+void pl_clear_quarantine(void) { quar = 0; }
+void pl_quarantine(pl_feature_t f) { quar |= (uint16_t)(1u << f); }
+uint32_t pl_pause_off_ms(void) { static const uint16_t k[] = { 3, 5, 10, 30 }; return k[cfg.pl_pause] * 1000u; }
+uint32_t pl_progress_ms(void) { static const uint8_t k[] = { 5, 8, 10 }; return k[cfg.pl_progress] * 1000u; }
+uint32_t pl_batt_poll_ms(void) { static const uint8_t k[] = { 1, 5, 10, 30 }; return k[cfg.pl_batt] * 1000u; }
+uint32_t pl_lsleep_tick_ms(void) { static const uint16_t k[] = { 250, 1000, 5000 }; return k[cfg.pl_tick]; }
+const char *pl_param_text(int w, char *b, int n)
+{
+    switch (w) {
+    case PLP_PAUSE:    snprintf(b, n, "%u s", (unsigned)(pl_pause_off_ms() / 1000)); break;
+    case PLP_PROGRESS: snprintf(b, n, "%u s", (unsigned)(pl_progress_ms() / 1000)); break;
+    case PLP_BATT:     snprintf(b, n, "%u s", (unsigned)(pl_batt_poll_ms() / 1000)); break;
+    case PLP_TICK:     snprintf(b, n, "%u ms", (unsigned)pl_lsleep_tick_ms()); break;
+    default:           snprintf(b, n, "%s", cfg.pl_cruise ? "AHB /4" : "48 MHz"); break;
+    }
+    return b;
+}
+void pl_param_next(int w)
+{
+    if (w == PLP_PAUSE) cfg.pl_pause = (uint8_t)((cfg.pl_pause + 1) % 4);
+    if (w == PLP_PROGRESS) cfg.pl_progress = (uint8_t)((cfg.pl_progress + 1) % 3);
+    if (w == PLP_BATT) cfg.pl_batt = (uint8_t)((cfg.pl_batt + 1) % 4);
+    if (w == PLP_TICK) cfg.pl_tick = (uint8_t)((cfg.pl_tick + 1) % 3);
+    if (w == PLP_CRUISE) cfg.pl_cruise = (uint8_t)((cfg.pl_cruise + 1) % 2);
+}
+void pl_event(pl_event_t e, uint16_t a) { (void)e; (void)a; }
+pl_stats_t *pl_stats(void) { lab_st.window_t0 = now_ms - 100000u; return &lab_st; }
+void pl_stats_reset(void) { }
+void pl_stats_flush(void) { }
+void pl_write_row_now(void) { }
+void pl_features_changed(void) { n_lab_changes++; }
+clk_mode_t clk_mode(void) { return CLK_CRUISE; }
+void cs43131_set_hv(bool on) { (void)on; }
+bool cs43131_clocks_on(void) { return false; }
 void settings_sd_status(char *b, unsigned n) { snprintf(b, n, "SD ok, 12 MHz 4-bit"); }
 uint16_t settings_speed_x100(uint8_t i) { static const uint16_t k[] = { 80, 100, 120, 150, 175, 200 }; return k[i < 6 ? i : 1]; }
 
@@ -390,7 +436,7 @@ int main(void)
     /* cursor starts on the first item, not on the DISPLAY header */
     SEL(); CHECK(cfg.highlight == HL_BOLD, "first selectable row is Highlight"); cfg.highlight = HL_INVERT;
     int page = 1; char nm[40];
-    for (int i = 0; i < 27; i++) {             /* 28 items: ends on About */
+    for (int i = 0; i < 28; i++) {             /* 29 items: ends on About */
         DOWN();
         if (i == 5 || i == 9 || i == 13 || i == 17 || i == 22) { snprintf(nm, sizeof nm, "device_settings_%d", ++page); shot(nm); }
     }
@@ -398,19 +444,38 @@ int main(void)
     SEL();                                     shot("about");
     BACK(); DOWN();                            /* wraps to Highlight */
     SEL(); CHECK(cfg.highlight == HL_BOLD, "settings wrap skips the header row"); cfg.highlight = HL_INVERT;
-    downs(4); SEL(); /* Display drive -> classic */
-    CHECK(cfg.drive == 1, "display drive toggles (got %u)", cfg.drive);
-    shot("device_settings_classic_drive");
-    SEL(); CHECK(cfg.drive == 0, "cursor stays on Display drive");
-    downs(2); SEL();                           shot("ink_strength");
-    BACK(); BACK();
+    downs(5); SEL();                           shot("ink_strength");   /* 2.8.0: no Display drive row */
+    BACK();
+    /* 2.8.0: Playback > Headphones (HV_EN) */
+    downs(6); SEL();                           /* from Ink: Halo, EQ, Gapless, Repeat, HP detect, Headphones */
+    CHECK(cfg.hp_highz, "Headphones row toggles high-Z (row moved?)");
+    shot("device_settings_headphones_highz");
+    SEL(); CHECK(!cfg.hp_highz, "Headphones row toggles back");
+    now_ms += 5000; poll();                    /* let the toast go */
+    /* 2.8.0: System > Power lab */
+    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);       /* About (last)      */
+    UP(); UP(); SEL();                         /* Firmware, Power lab                    */
+    CHECK(title_is("Power lab"), "Power lab opens from System");
+    shot("powerlab_1");
+    uint16_t m0 = cfg.lab_mask;
+    SEL(); CHECK(cfg.lab_mask == (m0 ^ 1u), "first row toggles light sleep"); CHECK(n_lab_changes == 1, "lab change logged");
+    SEL(); CHECK(cfg.lab_mask == m0, "toggles back");
+    pl_quarantine(PL_CLK_CRUISE); poll();
+    downs(PL_CLK_CRUISE); poll();              shot("powerlab_quarantined");
+    SEL(); CHECK(!quar && pl_on(PL_CLK_CRUISE), "choosing a quarantined feature brings it back");
+    for (int i = 0; i < 10; i++) DOWN();
+    shot("powerlab_2");
+    for (int i = 0; i < 9; i++) DOWN();
+    shot("powerlab_3");
+    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);
+    shot("powerlab_last");
+    BACK(); CHECK(title_is("Device settings"), "back from Power lab");
+    BACK();
 
     /* usb */
     usb = USB_PROMPT; ui_show_usb_prompt();    shot("usb_prompt");
-    CHECK(force_classic, "USB prompt must switch the panel to the factory waveforms");
     usb = USB_DAC; ui_usb_mode_changed();      shot("usb_dac");
     usb = USB_OFF; ui_usb_mode_changed(); poll();
-    CHECK(!force_classic, "fast drive back after USB");
 
     printf("%d screens, %u full + %u partial refreshes\n", shot_n, n_full, n_partial);
     printf(fails ? "UI SIM FAILED (%d)\n" : "UI SIM PASSED\n", fails);
