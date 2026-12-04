@@ -23,7 +23,7 @@ typedef struct {
                                    refresh runs: often / normal / rarely   */
     bool     shuffle;
     uint8_t  repeat;            /* 0 off, 1 all, 2 one                     */
-    uint8_t  usb_default;       /* 0 ask, 1 MSC, 2 DAC, 3 charge-only      */
+    uint8_t  usb_default;       /* 0 ask, 1 MSC, 3 charge-only (2.9.5: 2 = the removed USB DAC, read as ask) */
     bool     album_art;         /* show embedded art on Now Playing        */
     bool     dark_mode;         /* inverted colours (white on black)       */
     uint8_t  sleep_timeout;     /* index into power.c table (0..5, 5=never)*/
@@ -68,6 +68,8 @@ typedef struct {
     bool     sd_4bit;
     /* 2.8.0-powerlab                                                      */
     bool     hp_highz;          /* CS43131 HV_EN: >=600 ohm headphones     */
+    bool     art_gray;          /* 2.9.0: album art on the grayscale drive */
+    bool     dev_mode;          /* 2.9.1: developer rows shown in Settings */
     uint16_t lab_mask;          /* power features on (powerlab.h PL_*)     */
     uint8_t  pl_pause;          /* paused -> DAC off after (index)         */
     uint8_t  pl_progress;       /* Now Playing bar step (index)            */

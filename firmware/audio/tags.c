@@ -1,12 +1,11 @@
 /**
  * @file    tags.c
  * @brief   Compact tag parsers (ID3v2, FLAC, MP4 ilst, OpusTags) and JPEG
- *          album-art decode via picojpeg.
+ *          the location of embedded JPEG album art.
  */
 #include "tags.h"
 #include "decoder.h"
 #include "ff.h"
-#include "picojpeg.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -68,100 +67,15 @@ static uint16_t lead_num(const char *s)
     return (uint16_t)v;
 }
 
-/* ---- JPEG album art (picojpeg) ------------------------------------------ */
+/* ---- embedded album art: located here, decoded by app/artcache.c ----------- */
 
-typedef struct { uint64_t off, end; } jpeg_src_t;
-static jpeg_src_t s_jsrc;
-
-static unsigned char pjpeg_need_bytes(unsigned char *buf, unsigned char req,
-                                      unsigned char *got, void *user)
+/* 2.9.0: playback no longer decodes art (that was the ~3 s on a skip);
+ * tags_read() only records where the JPEG is, for the library's art pass. */
+static bool art_at(tags_art_t *art, uint64_t off, uint64_t end)
 {
-    (void)user;
-    uint32_t left = (uint32_t)(s_jsrc.end - s_jsrc.off);
-    uint8_t  n = req < left ? req : (uint8_t)left;
-    if (!n) { *got = 0; return PJPG_NO_MORE_BLOCKS; }
-    if (!rd_at(s_jsrc.off, buf, n)) return PJPG_STREAM_READ_ERROR;
-    s_jsrc.off += n;
-    *got = n;
-    return 0;
-}
-
-/* Decode JPEG at [off,end) in the open file; box-scale to ART_SIZE^2
- * gray. Art that is >= 8x the target (typical 1000-1500 px covers) is
- * decoded in picojpeg's "reduce" mode: only each 8x8 block's DC term is
- * computed (no AC dequant / IDCT / chroma upsampling) - roughly 10x
- * faster and still 1 sample per target pixel or better.                 */
-static bool decode_art(uint64_t off, uint64_t end, uint8_t *art)
-{
-    pjpeg_image_info_t ii;
-    s_jsrc.off = off; s_jsrc.end = end;
-
-    /* Peek at the size with a cheap header parse, then decide the mode.  */
-    if (pjpeg_decode_init(&ii, pjpeg_need_bytes, NULL, 0) != 0) return false;
-    if (!ii.m_width || !ii.m_height) return false;
-    bool reduce = ii.m_width >= 8 * ART_SIZE && ii.m_height >= 8 * ART_SIZE;
-    if (reduce) {
-        s_jsrc.off = off;
-        if (pjpeg_decode_init(&ii, pjpeg_need_bytes, NULL, 1) != 0) return false;
-    }
-    const int sh = reduce ? 3 : 0;               /* pixel = block in reduce */
-    const int img_w = (ii.m_width  + (1 << sh) - 1) >> sh;
-    const int img_h = (ii.m_height + (1 << sh) - 1) >> sh;
-    const int step  = reduce ? 8 : 1;            /* sample stride in block  */
-    const int bpx   = reduce ? 1 : 8;            /* output px per block row */
-
-    /* Sum per target pixel; the sample count is separable (rows x cols
-     * mapping to it), so only two 120-entry tables are needed instead of
-     * v1's 28 KB per-pixel counter.                                      */
-    static uint32_t acc[ART_SIZE * ART_SIZE];
-    static uint16_t cnt_x[ART_SIZE], cnt_y[ART_SIZE];
-    memset(acc, 0, sizeof acc);
-    memset(cnt_x, 0, sizeof cnt_x);
-    memset(cnt_y, 0, sizeof cnt_y);
-    for (int px = 0; px < img_w; px++) cnt_x[px * ART_SIZE / img_w]++;
-    for (int py = 0; py < img_h; py++) cnt_y[py * ART_SIZE / img_h]++;
-
-    const int mcu_w = ii.m_MCUWidth >> sh, mcu_h = ii.m_MCUHeight >> sh;
-    for (int mcu = 0; ; mcu++) {
-        int rc = pjpeg_decode_mcu();
-        if (rc == PJPG_NO_MORE_BLOCKS) break;
-        if (rc) return false;
-
-        int mcu_x0 = (mcu % ii.m_MCUSPerRow) * mcu_w;
-        int mcu_y0 = (mcu / ii.m_MCUSPerRow) * mcu_h;
-
-        for (int by = 0; by < ii.m_MCUHeight; by += 8) {
-            for (int bx = 0; bx < ii.m_MCUWidth; bx += 8) {
-                int boff = (bx / 8) * 64 + (by / 8) * 64 * (ii.m_MCUWidth / 8);
-                for (int y = 0; y < bpx; y++) {
-                    int py = mcu_y0 + (by >> sh) + y;
-                    if (py >= img_h) break;
-                    int ty = py * ART_SIZE / img_h;
-                    for (int x = 0; x < bpx; x++) {
-                        int px = mcu_x0 + (bx >> sh) + x;
-                        if (px >= img_w) break;
-                        int tx = px * ART_SIZE / img_w;
-                        int i = boff + (y * 8 + x) * step;
-                        /* luminance: R/G/B blocks or gray plane           */
-                        uint8_t g;
-                        if (ii.m_scanType == PJPG_GRAYSCALE)
-                            g = ii.m_pMCUBufR[i];
-                        else
-                            g = (uint8_t)((ii.m_pMCUBufR[i] * 77 +
-                                           ii.m_pMCUBufG[i] * 150 +
-                                           ii.m_pMCUBufB[i] * 29) >> 8);
-                        acc[ty * ART_SIZE + tx] += g;
-                    }
-                }
-            }
-        }
-    }
-    for (int ty = 0; ty < ART_SIZE; ty++)
-        for (int tx = 0; tx < ART_SIZE; tx++) {
-            uint32_t n = (uint32_t)cnt_x[tx] * cnt_y[ty];
-            int i = ty * ART_SIZE + tx;
-            art[i] = n ? (uint8_t)(acc[i] / n) : 0xFF;
-        }
+    if (end <= off || end > 0xFFFFFFFFu) return false;
+    art->off = (uint32_t)off;
+    art->len = (uint32_t)(end - off);
     return true;
 }
 
@@ -176,7 +90,7 @@ static bool has_sub(const uint8_t *buf, uint32_t n, const char *needle)
 
 /* ---- ID3v2 -------------------------------------------------------------- */
 
-static bool parse_id3v2(track_tags_t *t, uint8_t *art)
+static bool parse_id3v2(track_tags_t *t, tags_art_t *art)
 {
     uint8_t h[10];
     if (!rd_at(0, h, 10) || memcmp(h, "ID3", 3)) return false;
@@ -221,13 +135,14 @@ static bool parse_id3v2(track_tags_t *t, uint8_t *art)
                 bool jpeg = false;
                 while (i < n && buf[i]) i++;     /* mime                  */
                 jpeg = has_sub(buf + 1, i - 1, "jpeg") ||
-                       has_sub(buf + 1, i - 1, "jpg");
+                       has_sub(buf + 1, i - 1, "jpg") ||
+                       has_sub(buf + 1, i - 1, "png");    /* 2.9.1 */
                 i++;                             /* skip NUL              */
                 i++;                             /* picture type          */
                 while (i < n && buf[i]) i++;     /* description           */
                 i++;
                 if (jpeg && i < flen &&
-                    decode_art(pos + 10 + i, pos + 10 + flen, art))
+                    art_at(art, pos + 10 + i, pos + 10 + flen))
                     t->has_art = true;
             }
         }
@@ -261,7 +176,7 @@ static void vorbis_kv(track_tags_t *t, const uint8_t *kv, uint32_t len)
     }
 }
 
-static bool parse_flac(track_tags_t *t, uint8_t *art)
+static bool parse_flac(track_tags_t *t, tags_art_t *art)
 {
     uint8_t h[4];
     if (!rd_at(0, h, 4) || memcmp(h, "fLaC", 4)) return false;
@@ -306,8 +221,8 @@ static bool parse_flac(track_tags_t *t, uint8_t *art)
             if (!rd_at(p, b, 4)) return false;
             uint32_t plen = be32(b);
             p += 4;
-            if (strstr(mime, "jpeg") || strstr(mime, "jpg"))
-                if (decode_art(p, p + plen, art)) t->has_art = true;
+            if (strstr(mime, "jpeg") || strstr(mime, "jpg") || strstr(mime, "png"))
+                if (art_at(art, p, p + plen)) t->has_art = true;
         }
         pos += len;
         if (last) break;
@@ -317,7 +232,7 @@ static bool parse_flac(track_tags_t *t, uint8_t *art)
 
 /* ---- MP4 ilst -------------------------------------------------------------- */
 
-static bool parse_mp4(track_tags_t *t, uint8_t *art)
+static bool parse_mp4(track_tags_t *t, tags_art_t *art)
 {
     /* Walk moov.udta.meta.ilst; boxes are (be32 size)(4cc).              */
     uint64_t pos = 0, fsize = f_size(&s_f);
@@ -361,7 +276,7 @@ static bool parse_mp4(track_tags_t *t, uint8_t *art)
                     if (rd_at(doff, buf, n)) put_text(dst, buf, n, 3);
                 } else if (!memcmp(bh + 4, "covr", 4) && art && !t->has_art) {
                     uint32_t fmt = be32(dh + 8);   /* 13=jpeg, 14=png      */
-                    if (fmt == 13 && decode_art(doff, doff + dlen, art))
+                    if ((fmt == 13 || fmt == 14) && art_at(art, doff, doff + dlen))
                         t->has_art = true;
                 }
             }
@@ -412,9 +327,10 @@ static bool parse_opus(track_tags_t *t)
 
 /* ---- entry -------------------------------------------------------------------- */
 
-bool tags_read(const char *path, track_tags_t *tags, uint8_t *art_buf)
+bool tags_read(const char *path, track_tags_t *tags, tags_art_t *art_buf)
 {
     memset(tags, 0, sizeof *tags);
+    if (art_buf) art_buf->off = art_buf->len = 0;
 
     if (f_open(&s_f, path, FA_READ) != FR_OK) return false;
 

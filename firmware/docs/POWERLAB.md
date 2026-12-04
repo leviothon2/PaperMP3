@@ -1,4 +1,6 @@
-# Power lab (2.8.0-powerlab)
+# Power lab (2.8.0-powerlab; still in 2.9.x)
+
+2.9.1: Power lab is a developer row. Hold skip + back (SW2 + SW3) for 3 s in Settings or About to show it (see README, Developer mode).
 
 A test build. Every power change in 2.8.0 has its own switch under **Settings → System → Power lab**. That way each change can be measured and blamed or cleared on its own. **All off** gives 2.7.1's power behaviour, but with 2.8.0's display (no factory waveforms).
 
@@ -48,6 +50,20 @@ Also new, outside the lab: **Settings → Playback → Headphones: IEM/portable 
   - wake counts by source;
   - switch and failure counts.
 
+## 2.9.0 additions
+
+**Lab page → LAST TRACK CHANGE (ms):**
+- **Tags/art/open:** reading the tags, loading the cached cover, opening the decoder.
+- **Draw/settle:** drawing Now Playing, then the panel burst until it settles.
+- **Art pass ok/fail:** covers written / failed in the last art pass (shows the pass's % while it runs).
+- **Panel drive:** grayscale or dithered.
+
+**/powerlab.log** also gets one line per track change for each of `track_tags_ms`, `track_art_ms`, `track_open_ms`, `track_draw_ms` and `track_settle_ms`. It also logs `art_pass_written` / `art_pass_failed` at the end of a pass, and `panel_grayscale 1/0` when the drive mode changes.
+
+**Breadcrumbs:** `STEP_ART_FIND / DECODE / WRITE` (art pass), `STEP_ART_LOAD` (playback), `STEP_GRAY_PLAN / SCAN / SWITCH` (grayscale drive). A crash or hang in any of them is named in `/crashlog.txt`.
+
+**Clock and sleep:** the art pass counts as library work. It keeps the 160 MHz clock and blocks light sleep and system sleep until it ends. A settling grayscale burst also keeps 160 MHz.
+
 ## How to measure
 
 1. Replace the battery with a source-meter (Nordic PPK2 in source mode at 3.7 V, or a bench supply with a µCurrent). The nPM1300's IBAT only resolves ~1 mA, which is too coarse for the idle cases.
@@ -58,7 +74,7 @@ Also new, outside the lab: **Settings → Playback → Headphones: IEM/portable 
    - MP3 playing on Now Playing with IEMs, 5 minutes;
    - FLAC playing;
    - AAC playing (should stay boosted);
-   - USB storage, then USB DAC.
+   - USB storage.
 3. Datasheet estimates to compare against (battery side, see the chat for the full table):
    - menu idle with a key every 10 s: ~7.9 mA → ~0.74 mA;
    - MP3 playing: ~18 mA → ~11.4 mA.
@@ -79,4 +95,4 @@ Also new, outside the lab: **Settings → Playback → Headphones: IEM/portable 
 - **PWM lease.** Brownouts (About → Last reset) during panel refreshes, track starts, or plugging USB.
 - **HSI48 on demand.** SD errors after idle periods (the log shows `hsi48_fail 1` and quarantines it).
 - **Panel DMA.** `dma_fail` in the log; any panel fault in About.
-- **No factory waveforms.** USB storage and USB DAC screens with the register drive (the 2.5.1–2.6.2 hang). Boot and wake are a clean refresh now, so a short flash is expected.
+- **No factory waveforms.** The USB storage screen with the register drive (the 2.5.1–2.6.2 hang). Boot and wake are a clean refresh now, so a short flash is expected.

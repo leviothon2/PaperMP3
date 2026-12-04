@@ -91,4 +91,8 @@ void buttons_ignore_until_release(void);
 typedef enum { BTN_REBOOT_NONE, BTN_REBOOT_RESET, BTN_REBOOT_DFU } btn_reboot_t;
 btn_reboot_t buttons_reboot_request(void);
 
+/* 2.9.1: SW2 + SW3 (and nothing else) held this long, 0 = not held
+ * (developer mode is a long hold of the chord).                         */
+uint32_t buttons_nav_chord_ms(void);
+
 #endif /* BUTTONS_H */

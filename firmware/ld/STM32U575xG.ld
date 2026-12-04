@@ -1,8 +1,9 @@
 /*
  * Linker script - STM32U575RGT6 (1 MB flash, 768 KB contiguous SRAM).
  * SRAM1 (192K) + SRAM2 (64K) + SRAM3 (512K) are contiguous at 0x20000000
- * on the U575; treated as one region. SRAM4 (16K, 0x28000000) is left for
- * future low-power use.
+ * on the U575; treated as one region. SRAM4 (16K, 0x28000000) holds the
+ * .sram4 section (2.9.0: the grayscale drive's follow-up masks, NOLOAD -
+ * not zeroed, written before every use).
  *
  * v2 changes:
  *   - v1 discarded all of libc/libm/libgcc (/DISCARD/ : { libc.a(*) ... }),
@@ -104,6 +105,12 @@ SECTIONS
     . = . + _Min_Stack_Size;
     . = ALIGN(8);
   } >RAM
+
+  .sram4 (NOLOAD) : {
+    . = ALIGN(8);
+    *(.sram4) *(.sram4*)
+    . = ALIGN(8);
+  } >SRAM4
 
   .ARM.attributes 0 : { *(.ARM.attributes) }
 }

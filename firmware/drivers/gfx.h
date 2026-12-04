@@ -31,8 +31,9 @@ void gfx_set_invert(bool on);
 bool gfx_invert(void);
 
 /* LIGHT and DARK are drawn as 25 % / 75 % ordered black-and-white dot
- * patterns; album art is 1-bit Floyd-Steinberg dithered. Every refresh
- * uses the panel's factory B/W waveforms.                                */
+ * patterns; album art is 1-bit Floyd-Steinberg dithered. 2.9.0: with the
+ * grayscale drive, the art region is also handed to the panel as true
+ * gray (gfx_gray_view).                                                  */
 
 void gfx_clear(gfx_color_t c);
 void gfx_pixel(int x, int y, gfx_color_t c);
@@ -53,8 +54,20 @@ void gfx_text_ellipsis(const font_t *f, int x, int y, int max_w,
 /* 1-bpp bitmap blit (row-major, MSB first, stride = ceil(w/8)).          */
 void gfx_blit(int x, int y, int w, int h, const uint8_t *bits, gfx_color_t c);
 
-/* 8-bit grayscale -> 2-bpp Floyd-Steinberg dither blit (album art).      */
+/* 8-bit grayscale -> 1-bit Floyd-Steinberg dither blit (album art on the
+ * black-and-white drive).                                                */
 void gfx_blit_gray_dither(int x, int y, int w, int h, const uint8_t *gray);
+
+/* 2.9.0: grayscale drive. Builds the packed 2-bpp view (vx, vy, vw, vh;
+ * vx and vw multiples of 4) from the framebuffer, with the as x as gray
+ * art at (ax, ay) error-diffused onto the panel's four true shades and a
+ * light-gray 1-px frame around it. Call after the screen is drawn.       */
+#define GFX_GRAY_ART_MAX 136
+void gfx_gray_view(uint8_t *packed, int vx, int vy, int vw, int vh,
+                   int ax, int ay, int as, const uint8_t *gray);
+/* Same, with the art's 8-bit gray from a function (2.9.1 easter egg).    */
+void gfx_gray_view_fn(uint8_t *packed, int vx, int vy, int vw, int vh,
+                      int ax, int ay, int as, uint8_t (*px)(int x, int y));
 
 /* ---- widgets used across screens --------------------------------------
  * Battery: 22x10 shell + nub (same footprint as ever), interior is an

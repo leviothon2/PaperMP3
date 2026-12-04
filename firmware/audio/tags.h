@@ -6,11 +6,11 @@
  * ilst (m4a), OpusTags. Strings are cut to ASCII (font covers 0x20-0x7E;
  * non-ASCII code points render as '?').
  *
- * Album art (software configuration.txt asked for a decision): YES -
- * embedded JPEG art is decoded with picojpeg, box-filtered to 120x120
- * grayscale and Floyd-Steinberg dithered (4-gray) on the e-ink. It looks
- * good on the panel and costs ~6 KB flash + RAM scratch buffers. PNG art
- * is skipped (a PNG inflater costs more flash than it is worth here).
+ * Album art: tags_read() only finds embedded JPEG/PNG art (ID3 APIC,
+ * FLAC PICTURE, MP4 covr). 2.9.0: decoding moved out of playback into the
+ * library build (app/artcache.c), which stores an 8-bit gray copy per
+ * album in /.eplayer/art/. 2.9.1: 136x136 (18 mm on the glass), PNG and
+ * progressive JPEG too (app/imgdec.c).
  */
 #ifndef TAGS_H
 #define TAGS_H
@@ -19,8 +19,9 @@
 #include <stdint.h>
 
 #define TAG_STR_MAX  96
-#define ART_SIZE     120          /* 120x120 grayscale (fills the panel
-                                     between status bar and title row)    */
+#define ART_SIZE     136          /* 2.9.1: 136x136 = 18 mm (130 = 17.25) */
+
+typedef struct { uint32_t off, len; } tags_art_t;   /* embedded JPEG/PNG   */
 
 typedef struct {
     char title [TAG_STR_MAX];
@@ -32,13 +33,13 @@ typedef struct {
     bool has_art;
 } track_tags_t;
 
-/* Reads tags; if art_buf is non-NULL (ART_SIZE*ART_SIZE bytes) and the
- * file embeds JPEG art, decodes+scales it and sets has_art.              */
-bool tags_read(const char *path, track_tags_t *tags, uint8_t *art_buf);
+/* Reads tags; if art is non-NULL and the file embeds JPEG art, stores its
+ * byte range in *art and sets has_art (nothing is decoded).               */
+bool tags_read(const char *path, track_tags_t *tags, tags_art_t *art);
 
-/* Called between file reads while tags/art are parsed (2.6.0 gapless:
- * keeps the audio ring topped up during a slow cover-art decode). The
- * hook may read other files but must not touch this one. NULL = none.   */
+/* Called between file reads while tags are parsed (2.6.0 gapless: keeps
+ * the audio ring topped up). The hook may read other files but must not
+ * touch this one. NULL = none.                                           */
 void tags_set_idle_hook(void (*hook)(void));
 
 #endif /* TAGS_H */

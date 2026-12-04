@@ -47,6 +47,7 @@
 #include "player.h"
 #include "playlist.h"
 #include "library.h"
+#include "artcache.h"
 #include "podcast.h"
 #include "settings.h"
 #include "usb_app.h"
@@ -59,6 +60,7 @@
 #include "../audio/audio_pipeline.h"
 #include "../drivers/gfx.h"
 #include "../drivers/eink.h"
+#include "../drivers/buttons.h"
 #include "../drivers/npm1300.h"
 #include "../drivers/cs43131.h"
 #include "powerlab.h"
@@ -66,6 +68,7 @@
 #include "../assets/font.h"
 #include "stm32u5xx_hal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -85,6 +88,8 @@ typedef enum {
     SCR_REMOVE,                     /* "remove from playlist?"             */
     SCR_ABOUT,                      /* versions, SD, panel, battery        */
     SCR_POWERLAB,                   /* 2.8.0: power features + counters    */
+    SCR_LIBBUILD,                   /* 2.9.1: "Updating library", no exit  */
+    SCR_EGG,                        /* 2.9.1: developer easter egg         */
 } screen_t;
 
 typedef enum {
@@ -104,8 +109,16 @@ typedef enum {
 #define BATT_X      172
 #define BATT_Y      4
 
-#define ART_X       40
+#define ART_X       ((200 - ART_SIZE) / 2)  /* 2.9.1: 136 px = 18 mm, centred */
 #define ART_Y       24
+/* 2.9.0: the grayscale drive's view: the art and its 1-px frame, widened
+ * to multiples of 4 (the planner packs four pixels per byte).            */
+#define GV_X        28
+#define GV_Y        (ART_Y - 1)
+#define GV_W        144
+#define GV_H        (ART_SIZE + 2)
+_Static_assert(GV_X <= ART_X - 1 && GV_X + GV_W >= ART_X + ART_SIZE + 1 && GV_W % 4 == 0 && GV_X % 4 == 0,
+               "gray view covers the art frame");
 
 /* Now Playing (2.6.5): one gap everywhere - the blank rows between the
  * status-bar rule and the art frame (3 px). The transport strip sits at
@@ -180,6 +193,16 @@ static uint32_t s_batt_last_draw;
 static bool     s_batt_tick;
 
 static int      s_np_last_fill = -1;
+static uint8_t  s_gray_pk[GV_W / 4 * GV_H];   /* 2.9.0: packed gray view   */
+static bool     s_np_art_shown;             /* 2.9.1: last Now Playing had art */
+static screen_t s_lib_return;               /* 2.9.1: library update screen */
+static bool     s_lib_excl, s_usb_deferred;
+static uint32_t s_lib_tick;
+static int      s_dev_note = -1;            /* 2.9.1: developer-mode hold   */
+static float    s_egg_zoom = 1.0f;
+/* 2.9.0: track-change timing (Power lab page, /powerlab.log)             */
+static uint32_t s_tc_seq, s_tc_draw_ms, s_tc_settle_ms, s_tc_t0;
+static bool     s_tc_settling;
 static bool     s_vol_shown;
 static uint32_t s_btn_last;
 static uint32_t s_np_last_draw;
@@ -257,7 +280,7 @@ static const char *screen_title(void)
     case SCR_NOW_PLAYING:    return player_tags()->artist[0] ? player_tags()->artist
                                     : player_is_podcast() ? "Podcast" : "Now playing";
     case SCR_USB_PROMPT:     return "USB connected";
-    case SCR_USB_ACTIVE:     return usb_app_storage_owned() ? "USB storage" : "USB DAC";
+    case SCR_USB_ACTIVE:     return "USB storage";
     case SCR_BROWSE:         return browse_title();
     case SCR_EQ:             return "Equaliser";
     case SCR_FIRMWARE:
@@ -268,6 +291,8 @@ static const char *screen_title(void)
     case SCR_REMOVE:         return "Remove song";
     case SCR_ABOUT:          return "About";
     case SCR_POWERLAB:       return "Power lab";
+    case SCR_LIBBUILD:       return "Library";
+    case SCR_EGG:            return "Inkblot";
     }
     return "";
 }
@@ -941,17 +966,18 @@ static void browse_activate(void)
  * One list with compact section headers.                                 */
 
 typedef enum {
-    SEC_DISPLAY, SET_HIGHLIGHT, SET_TEXT, SET_DARK, SET_ART, SET_ANIM,
+    SEC_DISPLAY, SET_HIGHLIGHT, SET_TEXT, SET_DARK, SET_ART, SET_ART_GRAY, SET_ANIM,
     SET_INK, SET_HALO,
     SEC_PLAYBACK, SET_EQ, SET_GAPLESS, SET_REPEAT, SET_HP, SET_HIGHZ, SET_SPEED,
     SEC_TIMER, SET_TIMER_FADE, SET_TIMER_SONG,
     SEC_CONTROLS, SET_QUICK, SET_DOUBLE, SET_ON_PRESS, SET_LONG,
     SEC_POWER, SET_SLEEP, SET_USB, SET_CHARGE, SET_NO_NTC, SET_CHARGER, SET_FUEL,
-    SEC_SYSTEM, SET_LIBRARY, SET_POWERLAB, SET_FIRMWARE, SET_ABOUT,
+    SEC_SYSTEM, SET_LIBRARY, SET_POWERLAB, SET_FIRMWARE, SET_ABOUT, SET_DEV,
     SET_ID_COUNT
 } set_id_t;
 
 static uint8_t s_set_rows[SET_ID_COUNT];
+static int     s_set_sel_id = -1;
 static int     s_set_n;
 
 static bool set_is_section(set_id_t id)
@@ -960,10 +986,21 @@ static bool set_is_section(set_id_t id)
            id == SEC_CONTROLS || id == SEC_POWER || id == SEC_SYSTEM;
 }
 
+/* 2.9.1: developer rows - shown in place, in their own sections, only in
+ * developer mode (hold skip + back for 3 s in Settings or About).        */
+static bool set_is_dev(int id)
+{
+    return id == SET_INK || id == SET_HALO || id == SET_ON_PRESS || id == SET_LONG ||
+           id == SET_CHARGE || id == SET_NO_NTC || id == SET_CHARGER || id == SET_POWERLAB ||
+           id == SET_DEV;
+}
+
 static void settings_build(void)
 {
     s_set_n = 0;
-    for (int id = 0; id < SET_ID_COUNT; id++) s_set_rows[s_set_n++] = (uint8_t)id;
+    bool dev = settings_get()->dev_mode;
+    for (int id = 0; id < SET_ID_COUNT; id++)
+        if (dev || !set_is_dev(id)) s_set_rows[s_set_n++] = (uint8_t)id;
 }
 
 static const uint16_t k_charge_opts[SETTINGS_CHARGE_COUNT] = SETTINGS_CHARGE_OPTS;
@@ -1000,6 +1037,7 @@ static void settings_row(int idx, row_t *r)
     case SET_TEXT:       row_set(r, "Text size");      row_val(r, k_text_sizes[c->text_size]); return;
     case SET_DARK:       row_set(r, "Dark mode");      row_val(r, k_on_off[c->dark_mode]);     return;
     case SET_ART:        row_set(r, "Album art");      row_val(r, k_on_off[c->album_art]);     return;
+    case SET_ART_GRAY:   row_set(r, "Art grayscale");  row_val(r, k_on_off[c->art_gray]);      return;
     case SET_ANIM:       row_set(r, "Full refresh");
                          row_val(r, (const char *[]){ "often", "normal", "rarely" }[c->anim_speed]); return;
     case SET_INK:        row_set(r, "Ink strength");   snprintf(v, sizeof v, "%u", c->ink - 3u); break;
@@ -1029,7 +1067,7 @@ static void settings_row(int idx, row_t *r)
 
     case SET_SLEEP:      row_set(r, "Sleep after");    row_val(r, power_timeout_label(c->sleep_timeout)); return;
     case SET_USB:        row_set(r, "USB");
-                         row_val(r, (const char *[]){ "ask", "storage", "DAC", "charge" }[c->usb_default]); return;
+                         row_val(r, (const char *[]){ "ask", "storage", "ask", "charge" }[c->usb_default & 3]); return;
     case SET_CHARGE:     row_set(r, "Charge rate");    snprintf(v, sizeof v, "%u mA", c->charge_ma); break;
     case SET_NO_NTC:     row_set(r, "Force charge");   row_val(r, k_on_off[c->no_thermistor]); return;
     case SET_CHARGER:    row_set(r, "Charger");        row_val(r, npm1300_charger_state());    return;
@@ -1041,6 +1079,7 @@ static void settings_row(int idx, row_t *r)
                          return;
     case SET_FIRMWARE:   row_set(r, "Firmware");       row_val(r, fwu_running_version());      return;
     case SET_ABOUT:      row_set(r, "About");          return;
+    case SET_DEV:        row_set(r, "Developer mode"); row_val(r, "on");                        return;
     case SET_ID_COUNT:   break;
     }
     row_val(r, v);
@@ -1050,6 +1089,10 @@ static void settings_open(void)
 {
     settings_build();
     if (s_set_sel < 0) { s_set_sel = 1; s_set_top = 0; }   /* first item, not the header */
+    /* 2.9.1: rows come and go with developer mode: keep the same row.    */
+    for (int i = 0; i < s_set_n; i++)
+        if (s_set_rows[i] == s_set_sel_id) { if (s_set_top > i) s_set_top = i; if (i - s_set_top > 8) s_set_top = i - 8; s_set_sel = i; }
+    if (s_set_sel >= s_set_n) s_set_sel = s_set_n - 1;
     s_sel = s_set_sel;
     s_top = s_set_top;
     go(SCR_MENU_SETTINGS);
@@ -1069,6 +1112,7 @@ static void settings_activate(void)
     set_id_t id = (set_id_t)s_set_rows[s_sel];
     s_set_sel = s_sel;
     s_set_top = s_top;
+    s_set_sel_id = s_set_rows[s_sel];
     switch (id) {
     case SET_HIGHLIGHT: c->highlight = (uint8_t)((c->highlight + 1) % HL_COUNT); break;
     case SET_TEXT:
@@ -1080,7 +1124,14 @@ static void settings_activate(void)
         gfx_set_invert(c->dark_mode);
         s_want_full = s_want_real_full = true;  /* every pixel flips      */
         break;
-    case SET_ART:     c->album_art = !c->album_art;               break;
+    case SET_ART:
+        c->album_art = !c->album_art;
+        if (c->album_art) { library_art_recheck(); (void)player_reload_art(); }
+        break;
+    case SET_ART_GRAY:
+        c->art_gray = !c->art_gray;
+        eink_gray_enable(c->art_gray);          /* off: next refresh dithered */
+        break;
     case SET_ANIM:    c->anim_speed = (uint8_t)((c->anim_speed + 1) % 3); break;
     case SET_INK:
         s_scr = SCR_SETTING_ADJUST;
@@ -1131,7 +1182,9 @@ static void settings_activate(void)
     case SET_SLEEP:
         c->sleep_timeout = (uint8_t)((c->sleep_timeout + 1) % POWER_TIMEOUT_COUNT);
         break;
-    case SET_USB:     c->usb_default = (uint8_t)((c->usb_default + 1) % 4); break;
+    case SET_USB:                   /* ask -> storage -> charge (no DAC) */
+        c->usb_default = c->usb_default == 0 ? 1 : c->usb_default == 1 ? 3 : 0;
+        break;
     case SET_CHARGE: {
         unsigned i = 0;
         while (i < SETTINGS_CHARGE_COUNT && k_charge_opts[i] <= c->charge_ma) i++;
@@ -1160,8 +1213,7 @@ static void settings_activate(void)
         break;
     case SET_LIBRARY:
         if (!settings_mounted()) { ui_toast("No SD card"); return; }
-        library_rebuild();
-        ui_toast("Rebuilding library");
+        library_rebuild();                      /* the update screen follows */
         return;
     case SET_POWERLAB:
         s_sel = 1; s_top = 0;
@@ -1172,6 +1224,14 @@ static void settings_activate(void)
         return;
     case SET_ABOUT:
         go(SCR_ABOUT);
+        return;
+    case SET_DEV:
+        c->dev_mode = false;
+        settings_save();
+        settings_build();
+        if (s_sel >= s_set_n) s_sel = s_set_n - 1;
+        ui_toast("Developer mode off");
+        s_dirty = true;
         return;
     default:
         return;                     /* section header                    */
@@ -1352,6 +1412,7 @@ static void fw_progress(int pct, const char *what)
     center_text(&font_ui18b, 88, l, GFX_BLACK);
     gfx_progress_bar(30, 120, 140, 10, (uint32_t)pct, 100);
     center_text(&font_ui11, 146, "Don't remove the SD card", GFX_DARK);
+    eink_gray_view(NULL, 0, 0, 0, 0);
     if (pct >= 100) {
         /* The restart follows: leave a settled image and a sleeping panel
          * for whichever firmware starts next (display-test rule).         */
@@ -1448,6 +1509,8 @@ enum {
     PLR_SEC_CNT,
     PLR_C_LS, PLR_C_WAKE, PLR_C_WAKE2, PLR_C_CLK, PLR_C_CLK2, PLR_C_PWM, PLR_C_HSI, PLR_C_PANEL,
     PLR_C_CODEC, PLR_C_DMA,
+    PLR_SEC_TC,                                      /* 2.9.0               */
+    PLR_TC1, PLR_TC2, PLR_ART, PLR_GRAY,
     PLR_COUNT
 };
 
@@ -1457,8 +1520,8 @@ static const char *const k_pl_params[PLP_COUNT] = {
 
 static row_kind_t powerlab_kind(int idx)
 {
-    return (idx == PLR_SEC_FEAT || idx == PLR_SEC_SET || idx == PLR_SEC_ACT || idx == PLR_SEC_CNT)
-           ? ROW_SECTION : ROW_ITEM;
+    return (idx == PLR_SEC_FEAT || idx == PLR_SEC_SET || idx == PLR_SEC_ACT || idx == PLR_SEC_CNT ||
+            idx == PLR_SEC_TC) ? ROW_SECTION : ROW_ITEM;
 }
 
 static void pml(char *b, int n, uint32_t part, uint32_t whole)
@@ -1467,6 +1530,8 @@ static void pml(char *b, int n, uint32_t part, uint32_t whole)
     if (p > 1000u) p = 1000u;
     snprintf(b, n, "%u.%u%%", (unsigned)(p / 10u) % 1000u, (unsigned)(p % 10u));
 }
+
+static uint16_t ms4(uint32_t v) { return (uint16_t)(v > 9999u ? 9999u : v); }
 
 static void powerlab_row(int idx, row_t *r)
 {
@@ -1556,6 +1621,31 @@ static void powerlab_row(int idx, row_t *r)
         snprintf(r->text, sizeof r->text, "Panel DMA %lu", (unsigned long)st->dma_xfers);
         snprintf(v, sizeof v, "%lu F", (unsigned long)st->dma_fails);
         break;
+    case PLR_SEC_TC:   row_set(r, "LAST TRACK CHANGE (ms)"); return;
+    case PLR_TC1: {
+        const player_timing_t *pt = player_timing();
+        row_set(r, "Tags/art/open");
+        snprintf(v, sizeof v, "%u/%u/%u", ms4(pt->tags_ms), ms4(pt->art_ms), ms4(pt->open_ms));
+        break;
+    }
+    case PLR_TC2:
+        row_set(r, "Draw/settle");
+        snprintf(v, sizeof v, "%u/%u", ms4(s_tc_draw_ms), ms4(s_tc_settle_ms));
+        break;
+    case PLR_ART: {
+        const artcache_stats_t *as = artcache_stats();
+        if (library_busy() && library_state() == LIB_READY) {
+            snprintf(r->text, sizeof r->text, "Art pass %u%%", library_progress());
+        } else {
+            row_set(r, "Art pass ok/fail");
+        }
+        snprintf(v, sizeof v, "%u/%u", ms4(as->written), ms4(as->failed));
+        break;
+    }
+    case PLR_GRAY:
+        row_set(r, "Panel drive");
+        row_val(r, eink_gray_active() ? "grayscale" : "dithered");
+        return;
     default:
         return;
     }
@@ -1846,6 +1936,8 @@ static void draw_transport(void)
  * the art by the gap (small text: exactly). Otherwise one line with "..". */
 static void draw_np_title(const font_t *f, const char *s)
 {
+    /* 2.9.1: the 18 mm art leaves 18 px for the title: small text there. */
+    if (f->height > NP_TEXT_BOT - NP_TEXT_TOP) f = &font_ui14;
     const int maxw = 192;
     int h = f->height;
     if (gfx_text_width(f, s) > maxw && NP_TEXT_BOT - 2 * h >= NP_TEXT_TOP) {
@@ -1928,20 +2020,22 @@ static void draw_now_playing(void)
         }
     }
     draw_transport();
+    s_np_art_shown = art && settings_get()->album_art;
     s_np_last_fill = gfx_progress_fill_px(np_bar_w(), player_pos_ms(),
                                           player_len_ms() ? player_len_ms() : 1);
 }
 
 /* ---- usb ------------------------------------------------------------------------------------------------ */
 
-static const char *k_usb_items[] = { "USB storage", "USB DAC", "Charge only" };
+static const char *k_usb_items[] = { "USB storage", "Charge only" };
+static const ui_usb_choice_t k_usb_choice[] = { UI_USB_MSC, UI_USB_CHARGE };
 
 static void draw_usb_prompt(void)
 {
     gfx_clear(GFX_WHITE);
     draw_status_bar();
     gfx_text(&font_ui14, 16, 36, "Use this cable for:", GFX_BLACK);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 2; i++) {
         int y = 70 + i * 30;
         gfx_text(&font_ui14, 24, y + 6, k_usb_items[i], GFX_BLACK);
         if (i == s_usb_sel) gfx_invert_rect(12, y, 176, 30);
@@ -1952,31 +2046,20 @@ static void draw_usb_active(void)
 {
     gfx_clear(GFX_WHITE);
     draw_status_bar();
-    bool msc = usb_app_storage_owned();
-    gfx_text(&font_ui18b, 10, 40, msc ? "USB storage" : "USB DAC", GFX_BLACK);
-    if (msc) {
-        gfx_text(&font_ui11, 10, 80,  "The computer has the SD card.", GFX_BLACK);
-        gfx_text(&font_ui11, 10, 98,  "Eject it there, or unplug the", GFX_BLACK);
-        gfx_text(&font_ui11, 10, 114, "cable, to return to the player.", GFX_BLACK);
-    } else {
-        char l[40];
-        uint32_t r = pipe_out_rate();
-        gfx_text(&font_ui11, 10, 80,  "Playing audio from the computer.", GFX_BLACK);
-        gfx_text(&font_ui11, 10, 98,  "vol +/- set the output level.", GFX_BLACK);
-        gfx_text(&font_ui11, 10, 114, "Unplug to return to the player.", GFX_BLACK);
-        if (!player_output_allowed()) {
-            gfx_text(&font_ui11, 10, 140, "Plug in headphones to listen.", GFX_BLACK);
-        } else if (r) {
-            snprintf(l, sizeof l, "%lu.%lu kHz%s", (unsigned long)(r / 1000),
-                     (unsigned long)((r % 1000) / 100), pipe_bit_perfect() ? ", bit-perfect" : "");
-            gfx_text(&font_ui11, 10, 140, l, GFX_DARK);
-        }
-    }
+    gfx_text(&font_ui18b, 10, 40, "USB storage", GFX_BLACK);
+    gfx_text(&font_ui11, 10, 80,  "The computer has the SD card.", GFX_BLACK);
+    gfx_text(&font_ui11, 10, 98,  "Eject it there, or unplug the", GFX_BLACK);
+    gfx_text(&font_ui11, 10, 114, "cable, to return to the player.", GFX_BLACK);
 }
 
 void ui_show_usb_prompt(void)
 {
     settings_t *c = settings_get();
+    if (s_lib_excl) {                   /* 2.9.1: after the library update */
+        s_usb_choice = UI_USB_ASK;      /* (charging meanwhile)            */
+        s_usb_deferred = true;
+        return;
+    }
     if (c->usb_default != 0) {
         s_usb_choice = (ui_usb_choice_t)c->usb_default;
         return;
@@ -1989,6 +2072,7 @@ void ui_show_usb_prompt(void)
 
 void ui_close_usb_prompt(void)
 {
+    s_usb_deferred = false;
     if (s_scr == SCR_USB_PROMPT) go(s_return_scr);
     s_usb_choice = UI_USB_ASK;
 }
@@ -2093,6 +2177,7 @@ static void leave_now_playing(void)
 void ui_handle_button(const btn_event_t *ev)
 {
     s_btn_last = HAL_GetTick();         /* volume indicator timeout       */
+    if (s_scr == SCR_LIBBUILD) return;  /* 2.9.1: no way out until it's done */
     bool vol_ok = s_scr != SCR_SETTING_ADJUST && s_scr != SCR_EQ &&
                   !(s_scr == SCR_USB_ACTIVE && usb_app_storage_owned());
     if (vol_ok) {
@@ -2115,7 +2200,7 @@ void ui_handle_button(const btn_event_t *ev)
             if (settings_get()->quick_key != QK_SKIPS) quick_open();
             return;
         case SCR_USB_PROMPT: case SCR_USB_ACTIVE: case SCR_FW_CONFIRM:
-        case SCR_QUICK: case SCR_TIMER:
+        case SCR_QUICK: case SCR_TIMER: case SCR_EGG:
             return;
         default:
             resume_last();                      /* "play what I had on"    */
@@ -2178,6 +2263,15 @@ void ui_handle_button(const btn_event_t *ev)
         if (is_back(ev)) back_to_settings();
         break;
 
+    case SCR_LIBBUILD:
+        break;
+
+    case SCR_EGG:
+        if (is(ev, BTN_SW2, BTN_EV_SHORT)) { s_egg_zoom *= 2.0f; s_dirty = true; }
+        if (is(ev, BTN_SW3, BTN_EV_SHORT)) { s_egg_zoom = s_egg_zoom > 1.0f ? s_egg_zoom / 2.0f : 1.0f; s_dirty = true; }
+        if (is(ev, BTN_SW1, BTN_EV_SHORT) || is_back(ev)) go(SCR_ABOUT);
+        break;
+
     case SCR_ABOUT:
         if (is(ev, BTN_SW1, BTN_EV_SHORT)) s_dirty = true;
         if (is(ev, BTN_SW3, BTN_EV_SHORT) || is_back(ev)) back_to_settings();
@@ -2212,9 +2306,8 @@ void ui_handle_button(const btn_event_t *ev)
         break;
 
     case SCR_USB_PROMPT:
-        if (is(ev, BTN_SW2, BTN_EV_SHORT)) { s_usb_sel = (s_usb_sel + 1) % 3; s_dirty = true; }
-        if (is(ev, BTN_SW3, BTN_EV_SHORT)) { s_usb_sel = (s_usb_sel + 2) % 3; s_dirty = true; }
-        if (is(ev, BTN_SW1, BTN_EV_SHORT)) s_usb_choice = (ui_usb_choice_t)(s_usb_sel + 1);
+        if (is(ev, BTN_SW2, BTN_EV_SHORT) || is(ev, BTN_SW3, BTN_EV_SHORT)) { s_usb_sel ^= 1; s_dirty = true; }
+        if (is(ev, BTN_SW1, BTN_EV_SHORT)) s_usb_choice = k_usb_choice[s_usb_sel & 1];
         break;
 
     case SCR_USB_ACTIVE:
@@ -2259,6 +2352,7 @@ void ui_init(bool codec_ok, bool sd_ok)
 
 void ui_prepare_sleep(void)
 {
+    eink_gray_view(NULL, 0, 0, 0, 0);
     bool inv = gfx_invert();
     gfx_set_invert(false);
     gfx_clear(GFX_WHITE);
@@ -2277,6 +2371,123 @@ void ui_after_wake(void)
     s_np_last_fill = -1;
     s_batt_last_poll = HAL_GetTick() - 60000u;
     ui_poll();
+}
+
+static bool np_family(screen_t s);
+
+/* ---- 2.9.1: library update screen --------------------------------------------------------- *
+ * A build or art pass waits (library_wants_exclusive) until this screen is
+ * up: playback is parked (track closed, heap free), keys do nothing, and
+ * when the library is done the player carries on where it was.           */
+static void draw_libbuild(void)
+{
+    lib_build_info_t b;
+    library_build_info(&b);
+    char l[48];
+    gfx_clear(GFX_WHITE);
+    draw_status_bar();
+    center_text(&font_ui18b, 28, "Updating library", GFX_BLACK);
+    static const char *const k_phase[] = { "Checking files", "Reading songs", "Sorting", "Album art" };
+    center_text(&font_ui14, 56, k_phase[b.phase < 4 ? b.phase : 0], GFX_BLACK);
+    if (b.phase == LIB_PHASE_SONGS)
+        snprintf(l, sizeof l, "%lu of %lu songs", (unsigned long)b.done, (unsigned long)b.total);
+    else if (b.phase == LIB_PHASE_ART)
+        snprintf(l, sizeof l, b.skipped ? "%lu of %lu albums, %lu skipped" : "%lu of %lu albums",
+                 (unsigned long)b.done, (unsigned long)b.total, (unsigned long)b.skipped);
+    else
+        l[0] = '\0';
+    center_text(&font_ui11, 76, l, GFX_DARK);
+    gfx_progress_bar(20, 94, 160, 12, b.total ? b.done : 0, b.total ? b.total : 1);
+    static const char *const k_help[] = {
+        "Keys are off until it's done.",
+        "If it freezes, hold vol- and vol+",
+        "for 5 s: the player restarts and",
+        "carries on, skipping the cover",
+        "it got stuck on.",
+    };
+    for (int i = 0; i < 5; i++) gfx_text(&font_ui11, 8, 118 + i * 15, k_help[i], GFX_BLACK);
+}
+
+static void libbuild_enter(void)
+{
+    if (s_scr != SCR_LIBBUILD) s_lib_return = s_scr;
+    player_park();                              /* heap + card to itself   */
+    library_exclusive(true);
+    s_lib_excl = true;
+    s_lib_tick = HAL_GetTick();
+    go(SCR_LIBBUILD);
+    s_want_real_full = true;
+}
+
+static void libbuild_leave(void)
+{
+    library_exclusive(false);
+    s_lib_excl = false;
+    player_unpark();
+    screen_t r = s_lib_return;
+    if (np_family(r)) r = player_state() != PLAYER_STOPPED ? SCR_NOW_PLAYING : SCR_MENU_MAIN;
+    if (r == SCR_BROWSE && s_nav_n && library_ready()) browse_load();
+    if (r == SCR_MENU_SETTINGS) settings_build();
+    s_np_last_fill = -1;
+    go(r);
+    s_want_real_full = true;
+    ui_toast(library_state() == LIB_READY ? "Library updated" : "Library update failed");
+    if (s_usb_deferred) { s_usb_deferred = false; ui_show_usb_prompt(); }
+}
+
+/* ---- 2.9.1: developer mode easter egg ------------------------------------------------------ *
+ * "Inkblot": a Mandelbrot set in the panel's four true grays (or dots on
+ * the dithered drive). skip = zoom in, back = zoom out.                  */
+static uint8_t egg_px(int x, int y)
+{
+    const float span = 2.6f / s_egg_zoom;
+    float cr = -0.7436f + (x - ART_SIZE / 2) * span / ART_SIZE;
+    float ci = 0.1318f + (y - ART_SIZE / 2) * span / ART_SIZE;
+    float zr = 0, zi = 0;
+    int n = 0;
+    while (n < 48 && zr * zr + zi * zi < 4.0f) {
+        float t = zr * zr - zi * zi + cr;
+        zi = 2.0f * zr * zi + ci;
+        zr = t;
+        n++;
+    }
+    if (n >= 48) return 0;
+    /* square-root ramp: the fast-escaping outside gets the light grays    */
+    int v = 255 - (int)(255.0f * sqrtf((float)n / 48.0f));
+    return (uint8_t)(v < 0 ? 0 : v);
+}
+
+static void draw_egg(void)
+{
+    gfx_clear(GFX_WHITE);
+    draw_status_bar();
+    gfx_rect(ART_X - 1, ART_Y - 1, ART_SIZE + 2, ART_SIZE + 2, GFX_LIGHT);
+    for (int y = 0; y < ART_SIZE; y++)
+        for (int x = 0; x < ART_SIZE; x++) {
+            uint8_t g = egg_px(x, y);
+            gfx_pixel(ART_X + x, ART_Y + y, g < 48 ? GFX_BLACK : g < 128 ? GFX_DARK : g < 208 ? GFX_LIGHT : GFX_WHITE);
+        }
+    char l[40];
+    snprintf(l, sizeof l, "e.player %s  x%u", FW_VERSION, (unsigned)s_egg_zoom);
+    center_text(&font_ui11, NP_TEXT_TOP, l, GFX_DARK);
+    center_text(&font_ui11, NP_TEXT_TOP + 16, "skip = zoom in, back = out", GFX_DARK);
+}
+
+/* 2.9.0: hand the panel the art as true gray (Now Playing with art and
+ * "Art grayscale" on); every other screen has no gray view.             */
+static void gray_view_update(void)
+{
+    const settings_t *c = settings_get();
+    const uint8_t *art = player_art();
+    if (s_scr == SCR_EGG && c->art_gray) {
+        gfx_gray_view_fn(s_gray_pk, GV_X, GV_Y, GV_W, GV_H, ART_X, ART_Y, ART_SIZE, egg_px);
+        eink_gray_view(s_gray_pk, GV_X, GV_Y, GV_W, GV_H);
+    } else if (s_scr == SCR_NOW_PLAYING && art && c->album_art && c->art_gray) {
+        gfx_gray_view(s_gray_pk, GV_X, GV_Y, GV_W, GV_H, ART_X, ART_Y, ART_SIZE, art);
+        eink_gray_view(s_gray_pk, GV_X, GV_Y, GV_W, GV_H);
+    } else {
+        eink_gray_view(NULL, 0, 0, 0, 0);
+    }
 }
 
 static bool partial_budget_spent(void)
@@ -2320,7 +2531,14 @@ static void poll_changes(void)
             if (player_state() == PLAYER_STOPPED) {
                 leave_now_playing();
             } else if (s_scr == SCR_NOW_PLAYING) {
-                if (track) { s_np_last_fill = -1; go(SCR_NOW_PLAYING); }
+                if (track) {
+                    s_np_last_fill = -1;
+                    go(SCR_NOW_PLAYING);
+                    /* 2.9.1: a clean (flashing) refresh between songs with
+                     * art: covers ghost through a scan burst otherwise.   */
+                    if (s_np_art_shown || (player_art() && settings_get()->album_art))
+                        s_want_real_full = true;
+                }
                 else s_status_tick = true;
             } else if (s_scr == SCR_QUICK) {
                 /* The song moved on under the menu: the queue is shorter. */
@@ -2445,6 +2663,81 @@ void ui_poll(void)
     (void)eink_service();
     if (was_failed && !eink_failed()) s_dirty = true;   /* panel is back: redraw */
     was_failed = eink_failed();
+
+    /* 2.9.1: the library update screen.                                  */
+    if (!s_lib_excl && library_wants_exclusive() && !usb_app_busy()) libbuild_enter();
+    if (s_lib_excl) {
+        if (!library_busy()) libbuild_leave();
+        else if (now - s_lib_tick >= 1500u) {
+            s_lib_tick = now;
+            s_dirty = s_force_partial = true;
+            eink_next_update_short();
+        }
+    }
+
+    /* 2.9.1: developer mode - hold skip + back (SW2 + SW3) for 3 s in
+     * Settings or About, Android style. Held 3 s again on About in
+     * developer mode: the easter egg.                                    */
+    if (s_scr == SCR_ABOUT || s_scr == SCR_MENU_SETTINGS) {
+        uint32_t h = buttons_nav_chord_ms();
+        settings_t *c = settings_get();
+        if (!h) {
+            s_dev_note = -1;
+        } else if (s_dev_note != 0 && !c->dev_mode) {
+            int left = (int)((3000u - (h < 3000u ? h : 3000u) + 999u) / 1000u);
+            static char m[48];
+            if (!left) {
+                c->dev_mode = true;
+                settings_save();
+                if (s_scr == SCR_MENU_SETTINGS) settings_build();
+                ui_toast("You are now a developer!");
+                s_dirty = true;
+                s_dev_note = 0;
+            } else if (h >= 600u && left != s_dev_note) {
+                snprintf(m, sizeof m, "%d s to developer mode", left);
+                ui_toast(m);
+                s_dev_note = left;
+            }
+        } else if (s_dev_note != 0 && c->dev_mode) {
+            if (s_scr == SCR_ABOUT && h >= 3000u) {
+                s_egg_zoom = 1.0f;
+                s_dev_note = 0;
+                s_toast[0] = '\0';
+                go(SCR_EGG);
+            } else if (h >= 600u && s_dev_note == -1) {
+                ui_toast("You're already a developer");
+                s_dev_note = 9;
+            }
+        }
+    }
+
+    /* 2.9.0: track-change timing, logged once the burst has settled.     */
+    if (s_tc_settling && !eink_settling()) {
+        const player_timing_t *pt = player_timing();
+        s_tc_settling = false;
+        s_tc_settle_ms = now - s_tc_t0;
+        pl_event(PLE_TC_TAGS,   (uint16_t)(pt->tags_ms > 65535u ? 65535u : pt->tags_ms));
+        pl_event(PLE_TC_ART,    (uint16_t)(pt->art_ms  > 65535u ? 65535u : pt->art_ms));
+        pl_event(PLE_TC_OPEN,   (uint16_t)(pt->open_ms > 65535u ? 65535u : pt->open_ms));
+        pl_event(PLE_TC_DRAW,   (uint16_t)(s_tc_draw_ms > 65535u ? 65535u : s_tc_draw_ms));
+        pl_event(PLE_TC_SETTLE, (uint16_t)(s_tc_settle_ms > 65535u ? 65535u : s_tc_settle_ms));
+    }
+    static bool gray_was;
+    if (eink_gray_active() != gray_was) {
+        gray_was = eink_gray_active();
+        pl_event(PLE_PANEL_GRAY, gray_was);
+        if (s_scr == SCR_POWERLAB) s_dirty = true;
+    }
+    /* 2.9.0: covers appear while the library's art pass runs (and when it
+     * ends): retry the current track's every 3 s while it has none.      */
+    static uint32_t art_retry_t;
+    static bool lib_busy_was;
+    bool lib_busy = library_busy();
+    if ((lib_busy && now - art_retry_t >= 3000u) || (lib_busy_was && !lib_busy)) {
+        art_retry_t = now;
+        if (player_reload_art() && s_scr == SCR_NOW_PLAYING) s_dirty = true;
+    }
+    lib_busy_was = lib_busy;
     if (!eink_is_asleep() && now - s_last_refresh >= PANEL_IDLE_SLEEP_MS)
         eink_sleep();
 
@@ -2489,6 +2782,7 @@ void ui_poll(void)
     s_batt_tick = s_np_tick = s_status_tick = false;
 
     diag_step(STEP_UI_DRAW);
+    const uint32_t t_draw = HAL_GetTick();
     list_t l;
     switch (s_scr) {
     case SCR_MENU_MAIN:
@@ -2509,8 +2803,18 @@ void ui_poll(void)
     case SCR_ERROR:          draw_error();                             break;
     case SCR_REMOVE:         draw_remove();                            break;
     case SCR_ABOUT:          draw_about();                             break;
+    case SCR_LIBBUILD:       draw_libbuild();                          break;
+    case SCR_EGG:            draw_egg();                               break;
     }
 
+    gray_view_update();
+    const player_timing_t *pt = player_timing();
+    if (s_scr == SCR_NOW_PLAYING && pt->seq != s_tc_seq) {
+        s_tc_seq = pt->seq;                     /* first draw of a new track */
+        s_tc_draw_ms = HAL_GetTick() - t_draw;
+        s_tc_t0 = HAL_GetTick();
+        s_tc_settling = true;
+    }
     do_refresh();
     s_last_refresh = HAL_GetTick();
 }

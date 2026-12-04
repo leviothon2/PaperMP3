@@ -78,7 +78,7 @@ cs_hp_event_t cs43131_service_irq_event(void);
 cs_hp_event_t cs43131_hp_poll(bool irq);
 bool cs43131_headphones_present(void);
 
-/* Raw access (used by usb_app for UAC2 volume passthrough). */
+/* Raw register access. */
 bool cs43131_wr(uint32_t reg, uint8_t val);
 bool cs43131_rd(uint32_t reg, uint8_t *val);
 

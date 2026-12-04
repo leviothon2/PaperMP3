@@ -27,7 +27,8 @@ void ui_after_wake(void);
 void ui_toast(const char *msg);
 
 /* USB integration (usb_app.c): ask the user what a new host should get.  */
-typedef enum { UI_USB_ASK, UI_USB_MSC, UI_USB_DAC, UI_USB_CHARGE } ui_usb_choice_t;
+/* Values match settings.usb_default (2 was the USB DAC, removed in 2.9.5). */
+typedef enum { UI_USB_ASK = 0, UI_USB_MSC = 1, UI_USB_CHARGE = 3 } ui_usb_choice_t;
 void ui_show_usb_prompt(void);
 void ui_close_usb_prompt(void);
 ui_usb_choice_t ui_usb_choice(void);

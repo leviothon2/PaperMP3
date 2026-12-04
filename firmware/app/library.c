@@ -7,6 +7,8 @@
 #include "settings.h"
 #include "diag.h"
 #include "../audio/tags.h"
+#include "artcache.h"
+#include "powerlab.h"
 #include "ff.h"
 #include "stm32u5xx_hal.h"
 
@@ -22,6 +24,10 @@
 #define F_SONGAZ   LIB_DIR "/songaz.db"
 #define F_PATHS    LIB_DIR "/paths.db"
 #define F_TMP      LIB_DIR "/build.tmp"
+#define F_ARTDONE  ARTCACHE_DIR "/done"     /* index sig the art pass completed */
+#define ART_TRIES  4u                       /* tracks tried per album       */
+#define F_ARTSKIP  ARTCACHE_DIR "/skip"     /* 2.9.1: keys that crashed     */
+#define SKIP_MAX   32u
 
 #define LIB_MAX_TRACKS   4096u
 #define LIB_MAX_ARTISTS  1024u
@@ -29,8 +35,10 @@
 #define KEY_LEN          16           /* sort key prefix kept in RAM       */
 #define TKEY_LEN         22           /* title sort key                    */
 #define LIB_MAGIC        0x42494C45u  /* "ELIB"                            */
-#define LIB_VERSION      1u
-#define SLICE_MS         12u          /* per main-loop lap                 */
+#define LIB_VERSION      3u           /* 2.9.1: 136 px art (forces a rebuild) */
+/* Per main-loop lap. 2.9.1: builds run only in the "Updating library"
+ * screen with playback parked, so they may take longer laps.             */
+#define SLICE_MS         (s_excl ? 40u : 12u)
 
 typedef struct {
     uint32_t magic, version, count, n_artists, n_albums, sig, truncated, rsv;
@@ -82,6 +90,7 @@ static arena_t s_ar;
 typedef enum {
     S_NONE, S_CHECK, S_TAGS, S_SORT, S_WRITE, S_ALBAZ, S_SONGS_READ,
     S_SONGS_WRITE, S_PATHS_READ, S_PATHS_WRITE, S_FINISH,
+    S_ART,                                /* 2.9.0: index READY, covers   */
 } step_t;
 
 static lib_state_t s_state = LIB_IDLE;
@@ -90,6 +99,15 @@ static lib_hdr_t   s_hdr;                 /* of the READY index            */
 static uint32_t    s_mount_seq;           /* mount the index was checked on*/
 static uint32_t    s_build_seq;
 static bool        s_force;
+
+/* 2.9.0 art pass + arena lending */
+static bool     s_art_force, s_art_check, s_art_job;
+static uint32_t s_art_alb, s_art_trk, s_art_tries;
+static uint32_t s_art_last_key;
+static bool     s_lent;
+static bool     s_excl;                   /* 2.9.1: update screen is up    */
+static uint32_t s_skip[SKIP_MAX], s_nskip, s_art_skipped, s_seen_mount;
+static void   (*s_reclaim)(void);
 
 /* build bookkeeping */
 static uint32_t s_total_lines, s_scan_sig;
@@ -202,6 +220,57 @@ static FIL *reader(rf_t r)
     return &s_rf[r];
 }
 
+/* 2.9.0: the build arena is idle outside builds and the art pass; the
+ * panel's grayscale planner borrows it then. Taken back (the borrower is
+ * told first) before the arena is written.                               */
+static void arena_take(void)
+{
+    if (s_lent && s_reclaim) s_reclaim();
+    s_lent = false;
+}
+
+void library_set_arena_reclaim(void (*cb)(void)) { s_reclaim = cb; }
+
+void *library_arena_lend(size_t need)
+{
+    if (need > sizeof s_ar || s_step != S_NONE || (s_art_check && settings_mounted()))
+        return NULL;
+    s_lent = true;
+    return &s_ar;
+}
+
+void library_arena_return(void) { s_lent = false; }
+
+bool library_busy(void) { return s_step != S_NONE; }
+
+/* 2.9.1: everything after the check waits for the update screen.        */
+bool library_wants_exclusive(void) { return s_step > S_CHECK && !s_excl; }
+void library_exclusive(bool on) { s_excl = on; }
+
+void library_build_info(lib_build_info_t *b)
+{
+    memset(b, 0, sizeof *b);
+    switch (s_step) {
+    case S_NONE: case S_CHECK: break;
+    case S_TAGS: b->phase = LIB_PHASE_SONGS; b->done = s_ntrk; b->total = s_total_lines; break;
+    case S_ART:
+        b->phase = LIB_PHASE_ART; b->done = s_art_alb; b->total = s_hdr.n_albums;
+        b->skipped = s_art_skipped;
+        break;
+    default: b->phase = LIB_PHASE_INDEX; b->done = library_progress(); b->total = 100; break;
+    }
+}
+
+void library_art_recheck(void) { if (s_state == LIB_READY) s_art_check = true; }
+
+/* The index folder is hidden (FAT attribute), so a computer's file browser
+ * doesn't show it by default.                                            */
+static void lib_mkdir(void)
+{
+    f_mkdir(LIB_DIR);
+    (void)f_chmod(LIB_DIR, AM_HID, AM_HID);
+}
+
 static void fail(void)
 {
     close_build_files();
@@ -222,6 +291,8 @@ uint32_t    library_album_count(void)  { return library_ready() ? s_hdr.n_albums
 uint8_t library_progress(void)
 {
     switch (s_step) {
+    case S_ART:
+        return (uint8_t)(s_hdr.n_albums ? s_art_alb * 100u / s_hdr.n_albums : 0);
     case S_TAGS:
         return (uint8_t)(s_total_lines ? (s_ntrk * 80u) / s_total_lines : 0);
     case S_SORT:        return 80;
@@ -236,9 +307,25 @@ uint8_t library_progress(void)
     }
 }
 
+static void art_stop(void)
+{
+    if (s_art_job) artcache_job_abort();
+    s_art_job = false;
+}
+
 void library_close(void)
 {
     close_readers();
+    s_excl = false;
+    /* 2.9.0: a READY index may be used from the next card without a new
+     * library_request() (resume): check its art pass then too.          */
+    if (s_state == LIB_READY) s_art_check = true;
+    if (s_step == S_ART) {               /* index stays READY; the pass  */
+        art_stop();                      /* resumes after the next mount */
+        s_step = S_NONE;
+        s_art_check = true;
+        return;
+    }
     if (s_step != S_NONE) {              /* build interrupted (sleep, MSC) */
         close_build_files();
         s_step = S_NONE;
@@ -248,6 +335,7 @@ void library_close(void)
 
 void library_request(void)
 {
+    if (s_step == S_ART && s_force) { art_stop(); s_step = S_NONE; }
     if (s_step != S_NONE) return;                         /* busy          */
     if (s_state == LIB_READY && s_mount_seq == settings_mount_seq() && !s_force)
         return;
@@ -273,12 +361,14 @@ bool library_try_cached(void)
     s_hdr = h;
     s_mount_seq = settings_mount_seq() - 1u;  /* revalidate on next request */
     s_state = LIB_READY;
+    s_art_check = true;
     return true;
 }
 
 void library_rebuild(void)
 {
     s_force = true;
+    s_art_force = true;                       /* re-decode every cover     */
     library_close();
     s_state = LIB_IDLE;
     library_request();
@@ -322,6 +412,7 @@ static bool step_check(void)
                 s_mount_seq = s_build_seq;
                 s_state = LIB_READY;
                 s_step = S_NONE;
+                s_art_check = true;
                 return true;
             }
         }
@@ -329,7 +420,8 @@ static bool step_check(void)
     s_force = false;
 
     /* Full build.                                                         */
-    f_mkdir(LIB_DIR);
+    lib_mkdir();
+    arena_take();
     memset(&s_ar.a, 0, sizeof s_ar.a);
     for (uint32_t i = 0; i < HT_ART; i++) s_ar.a.u.h.art_ht[i] = 0xFFFF;
     for (uint32_t i = 0; i < HT_ALB; i++) s_ar.a.u.h.alb_ht[i] = 0xFFFF;
@@ -650,6 +742,8 @@ static bool step_paths_write(void)
     return true;
 }
 
+static bool art_begin(void);
+
 static bool step_finish(void)
 {
     lib_hdr_t h = {
@@ -667,19 +761,179 @@ static bool step_finish(void)
     s_mount_seq = s_build_seq;
     s_state = LIB_READY;
     s_step = S_NONE;
+    (void)art_begin();                        /* covers next, same screen  */
     return true;
+}
+
+/* ---- 2.9.0: art pass ---------------------------------------------------------------
+ * Runs after the index is READY (browsing works meanwhile), one album at a
+ * time: the embedded JPEG of one of its first ART_TRIES tracks, else the
+ * first track's folder cover, is decoded in SLICE_MS slices into the
+ * arena and written to /.eplayer/art/. Albums whose file exists are
+ * skipped unless the rebuild was forced. "Unknown album" groups are done
+ * per folder. /.eplayer/art/done records the index it finished for.      */
+
+static uint32_t art_done_sig(void)
+{
+    FIL f;
+    uint32_t v = 0;
+    if (f_open(&f, F_ARTDONE, FA_READ) == FR_OK) {
+        if (!rd_at(&f, 0, &v, sizeof v)) v = 0;
+        f_close(&f);
+    }
+    return v;
+}
+
+static bool art_begin(void)
+{
+    if (!settings_get()->album_art) return false;   /* art off: no pass */
+    if (!s_art_force && art_done_sig() == s_hdr.sig) return false;
+    /* The index on this card must be the one in s_hdr (card swaps).     */
+    FIL f;
+    lib_hdr_t h;
+    if (f_open(&f, F_TRACKS, FA_READ) != FR_OK) return false;
+    bool same = rd_at(&f, 0, &h, sizeof h) && !memcmp(&h, &s_hdr, sizeof h);
+    f_close(&f);
+    if (!same) return false;
+    arena_take();
+    f_mkdir(ARTCACHE_DIR);
+    artcache_stats_reset();
+    /* 2.9.1: covers that crashed or hung a previous pass are skipped.    */
+    s_nskip = s_art_skipped = 0;
+    if (f_open(&f, F_ARTSKIP, FA_READ) == FR_OK) {
+        UINT br = 0;
+        (void)f_read(&f, s_skip, sizeof s_skip, &br);
+        s_nskip = br / 4u;
+        f_close(&f);
+    }
+    uint32_t bad = artcache_take_crashed();
+    if (bad && s_nskip < SKIP_MAX) {
+        s_skip[s_nskip++] = bad;
+        if (f_open(&f, F_ARTSKIP, FA_WRITE | FA_OPEN_APPEND) == FR_OK) {
+            (void)wr(&f, &bad, sizeof bad);
+            f_close(&f);
+        }
+        pl_event(PLE_ART_FAILS, 0xFFFFu);       /* = a cover was quarantined */
+    }
+    s_art_alb = s_art_trk = s_art_tries = 0;
+    s_art_last_key = 0;
+    s_art_job = false;
+    s_step = S_ART;
+    return true;
+}
+
+/* Next track to try for the current album; false when the album is done. */
+static bool art_next_candidate(lib_album_t *al, uint32_t *key, char *path, bool *folder)
+{
+    static lib_track_t t;
+    static lib_artist_t ar;
+    bool unknown = !strcmp(al->name, "Unknown album");
+    while (s_art_trk < al->n_tracks) {
+        if (!unknown && s_art_tries >= ART_TRIES) return false;
+        uint32_t ti = al->first_track + s_art_trk;
+        if (!library_track(ti, &t)) return false;
+        if (!library_artist(al->artist, &ar)) return false;
+        uint32_t k = artcache_key(ar.name, al->name, t.path);
+        if (unknown && k == s_art_last_key) { s_art_trk++; continue; }  /* same folder */
+        if (unknown) { s_art_last_key = k; s_art_tries = 0; }
+        bool skip = false;
+        for (uint32_t i = 0; i < s_nskip; i++) if (s_skip[i] == k) skip = true;
+        if (skip) s_art_skipped++;
+        if (skip || (!s_art_force && artcache_exists(k))) {
+            if (!unknown) return false;                 /* album has art */
+            s_art_trk++;
+            continue;
+        }
+        *key = k;
+        memcpy(path, t.path, sizeof t.path);
+        path[sizeof t.path - 1] = '\0';
+        s_art_trk++;
+        s_art_tries++;
+        /* the folder cover on the last embedded try (per folder if unknown) */
+        *folder = unknown || s_art_tries >= ART_TRIES || s_art_trk >= al->n_tracks;
+        return true;
+    }
+    return false;
+}
+
+static bool step_art(uint32_t t0)
+{
+    static lib_album_t al;
+    static char path[256];
+    while (HAL_GetTick() - t0 < SLICE_MS) {
+        if (s_art_job) {
+            uint32_t used = HAL_GetTick() - t0;
+            int r = artcache_job_step(SLICE_MS > used ? SLICE_MS - used : 1u);
+            if (!r) return true;                        /* next lap       */
+            s_art_job = false;
+            if (r > 0) {                                /* album done     */
+                bool unknown = !strcmp(al.name, "Unknown album");
+                if (!unknown) { s_art_alb++; s_art_trk = s_art_tries = 0; }
+            }
+            continue;
+        }
+        if (s_art_alb >= s_hdr.n_albums) {
+            FIL f;
+            if (f_open(&f, F_ARTDONE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK) {
+                (void)wr(&f, &s_hdr.sig, sizeof s_hdr.sig);
+                f_close(&f);
+            }
+            s_art_force = false;
+            s_step = S_NONE;
+            pl_event(PLE_ART_PASS, (uint16_t)artcache_stats()->written);
+            if (artcache_stats()->failed) pl_event(PLE_ART_FAILS, (uint16_t)artcache_stats()->failed);
+            return true;
+        }
+        if (!library_album(s_art_alb, &al)) return false;
+        uint32_t key;
+        bool folder;
+        if (!art_next_candidate(&al, &key, path, &folder)) {
+            s_art_alb++; s_art_trk = s_art_tries = 0;
+            continue;
+        }
+        s_art_job = artcache_job_start(path, key, folder, &s_ar, sizeof s_ar);
+        if (!s_art_job && folder && strcmp(al.name, "Unknown album")) {
+            s_art_alb++; s_art_trk = s_art_tries = 0;  /* nothing found  */
+        }
+        return true;                                    /* one open/lap   */
+    }
+    return true;
+}
+
+/* 2.9.1: on a new card (or at boot), an index from an older firmware or
+ * an unfinished art pass asks for the update screen by itself.          */
+static void mount_check(void)
+{
+    s_seen_mount = settings_mount_seq();
+    FIL f;
+    lib_hdr_t h;
+    if (f_open(&f, F_TRACKS, FA_READ) != FR_OK) return;
+    bool ok = rd_at(&f, 0, &h, sizeof h);
+    f_close(&f);
+    if (!ok || h.magic != LIB_MAGIC) return;
+    if (h.version != LIB_VERSION ||
+        (settings_get()->album_art && art_done_sig() != h.sig)) library_request();
 }
 
 void library_service(void)
 {
+    if (s_step == S_NONE && settings_mounted() && s_seen_mount != settings_mount_seq())
+        mount_check();
+    if (s_step == S_NONE && s_art_check && s_state == LIB_READY && settings_mounted()) {
+        s_art_check = false;
+        s_build_seq = settings_mount_seq();    /* this mount; art_begin()  */
+        (void)art_begin();                     /* checks the index header  */
+    }
     if (s_step == S_NONE) return;
     /* Card changed or went away mid-build: drop it, re-request later.    */
     if (s_step != S_CHECK && (settings_mount_seq() != s_build_seq || !settings_mounted())) {
+        if (s_step == S_ART) { art_stop(); s_step = S_NONE; s_art_check = true; return; }
         close_build_files();
         s_step = S_NONE;
         s_state = LIB_IDLE;
         return;
     }
+    if (s_step > S_CHECK && !s_excl) return;          /* parked: screen  */
     uint32_t t0 = HAL_GetTick();
     bool ok = true;
     switch (s_step) {
@@ -693,9 +947,17 @@ void library_service(void)
     case S_PATHS_READ:  ok = step_paths_read(t0);   break;
     case S_PATHS_WRITE: ok = step_paths_write();    break;
     case S_FINISH:      ok = step_finish();         break;
+    case S_ART:         ok = step_art(t0);          break;
     default: break;
     }
-    if (!ok) fail();
+    if (!ok) {
+        if (s_step == S_ART) {                  /* the index is fine     */
+            art_stop();
+            s_step = S_NONE;
+            return;
+        }
+        fail();
+    }
 }
 
 /* ---- readers --------------------------------------------------------------------- */

@@ -1,0 +1,12 @@
+build/
+third_party/*
+!third_party/fetch.sh
+!third_party/*/sources.cmake
+# host test / UI simulator outputs
+tools/host_test/host_test_*
+tools/host_test/*.o
+tools/host_test/ff_host/
+tools/host_test/art_fixtures.h
+tools/ui_sim/ui_sim
+tools/ui_sim/out/
+tools/host_test/imgdec_fixtures.h

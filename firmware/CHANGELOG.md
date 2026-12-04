@@ -1,5 +1,106 @@
 # Changelog
 
+## 2.9.5 (beta) — 2026-12-04
+
+(There is no 2.9.4.) **Not run on the board yet.** Builds with zero warnings in project code; host tests, UI simulator and `check_safety.py` pass.
+
+### USB DAC removed
+- The UAC2 personality, its descriptors, TinyUSB's audio class, the TIM6 service interrupt and the DAC statistics are gone. The plug-in question is now **USB storage / Charge only**; Settings → USB cycles ask / storage / charge. A saved `usb_default=2` (DAC) is read as "ask".
+- Frees ~5.5 KB of flash and ~16 KB of RAM (the USB audio FIFOs). FLASH 97.3 %, RAM 94.4 %.
+- Why: on 2.9.3 the board measured 48 kHz bit-perfect but only ~827 of 1,000 host packets per second, 2,818 lost, 513 ring underruns, the ring at 16 ms of its 80 ms target and TinyUSB's FIFO empty — the stream was starved at the USB end, not the DAC end.
+
+
+## 2.9.3 (beta) — 2026-12-04
+
+**Not run on the board yet.** Builds with zero warnings in project code (FLASH 98.4 %); host tests, UI simulator and `check_safety.py` pass.
+
+### USB DAC: crackle (likely fixed)
+- **Cause:** TinyUSB 0.17 re-arms the isochronous audio endpoint for the next 1 ms packet only inside `tud_task()`, and the player called that from its main loop. Any lap longer than about 1 ms (a panel scan, an I²C poll, a settings write) meant the next packet arrived to an unarmed endpoint and was lost; isochronous data is never resent. Matches what was heard: crackle at any volume, worse with every screen update, clean playback from the card.
+- **Fix:** in DAC mode `tud_task()` and the copy from TinyUSB's FIFO into the DAC ring run from TIM6 at 1 kHz (interrupt priority 7: under the SAI DMA and OTG interrupts, over all main-loop work). The main loop no longer calls the stack in that mode.
+- Stream start, sample-rate change, and Windows volume/mute are only flagged in the interrupt; the main loop does the I²C and restarts the audio path, after taking the ring away from the interrupt.
+- The DAC ring is kept at 80 ms (was 25 ms), so even a long main-loop lap can't run it dry.
+
+### USB DAC statistics
+- **Developer mode, USB DAC screen** (refreshed every 5 s): host packets per second (should be 1000), packets lost since DAC mode started, ring underruns ("gaps"), longest main-loop lap, and the ring + USB FIFO levels.
+- **`/powerlab.log`:** `usb_dac_packets_lost` and `usb_dac_underruns`, at most every 30 s, when either has grown.
+- **Crash log:** new step "usb dac timer".
+
+
+## 2.9.2 (beta) — 2026-12-04
+
+**Not run on the board yet.** Builds with zero warnings in project code; host tests, UI simulator and `check_safety.py` pass.
+
+### USB DAC: no sound at all (fixed)
+- **Cause:** since 2.6.0 the DAC offered up to 96 kHz in 32-bit slots, so the audio endpoint's packets were up to 776 bytes. TinyUSB's DWC2 driver reserves room for two such packets in the shared receive FIFO: 415 words. The U575's OTG-FS core only has 320 words (1,280 bytes) for every endpoint together. Enumeration doesn't use that endpoint, so the device appeared and initialised normally. When the computer started playing, opening the endpoint failed and the request was stalled, so no audio ever arrived, whatever the volume.
+- **Fix:** 44.1 and 48 kHz only (both still played natively, 48 k via the codec's PLL), 24-bit in 32-bit slots as before. Packets are 392 bytes; the FIFO plan is ~257 of 320 words.
+- A compile-time check (`usb_app.c`) now fails the build if the endpoint ever outgrows the FIFO again.
+- The host's buffer of incoming audio stays at 32 ms (32 packets at 48 k, same RAM as before).
+- A sample rate the DAC doesn't offer is now refused (stalled) instead of accepted.
+
+
+## 2.9.1 (beta) — 2026-12-04
+
+**Not run on the board yet.** It builds with zero warnings in project code (FLASH 98.1 %, RAM 96.4 %). `tools/check_safety.py` passes. The host tests pass, including the new `test_imgdec.c` (19 PNG/JPEG fixtures against Pillow, under ASan/UBSan, plus truncated and corrupted files) and the extended `test_library_art.c`. So does the UI simulator.
+
+### Album art
+- **18 mm:** 136 × 136 (130 px measured 17.25 mm). The title under it uses the small font.
+- **Clean refresh between songs with art:** a song change with a cover on screen (old or new) is now a flashing clean refresh instead of a scan burst, so covers don't ghost.
+- **PNG and progressive JPEG** (new `app/imgdec.c`, replaces picojpeg and saves ~7 KB of flash):
+  - JPEG: baseline and progressive, any chroma sampling, restart markers, 1–4 components (luminance only is used); decoded at 1/8, 1/4, 1/2 or full scale, whichever still gives 136 px. Progressive files keep only the luminance coefficients that scale needs (≤ 96 KB) and skip the refinement scans.
+  - PNG: gray / RGB / palette / gray+alpha / RGBA, 1–16 bits, palette transparency, alpha composited over white, Adam7 interlacing.
+  - Folder covers may be `.png` too; embedded PNG art (APIC `image/png`, FLAC, MP4 type 14) is found.
+  - Covers smaller than 136 px (old 100 px thumbnails) are enlarged instead of leaving white gaps.
+
+### Library update screen
+- Index builds and cover passes run only on a full-screen **Updating library** page: phase, count, a progress bar, and what to do if it freezes. Keys do nothing until it's done.
+- **Separate-program mode:** playback is parked first (track closed, heap free for the decoders), USB prompts wait, and afterwards the player reopens the song at the same spot and plays on if it was playing.
+- It comes up by itself: Rebuild library; a library list opened after the card's songs changed; at start-up when the index is from older firmware (2.9.1 does this once: library format 3) or a cover pass was cut short.
+- **Crash safety:** a cover whose decode never finished (crash, or a hang rescued with vol− + vol+ for 5 s) is put on `/.eplayer/art/skip` and skipped by later passes; the screen shows how many were skipped.
+
+### Developer mode
+- Hidden unless enabled: Ink strength, Edge clean-up, Keys act on, Long press, Charge rate, Force charge, Charger, Power lab. They appear in their normal sections, not in a folder.
+- **Enable:** hold skip + back (SW2 + SW3) for 3 s in Settings or About. A countdown toast, then "You are now a developer!". Holding it again says you already are.
+- **Disable:** the **Developer mode: on** row at the end of System. Stored in flash and `settings.txt` (`developer=1`).
+- **Easter egg:** in developer mode, hold skip + back for 3 s on About.
+
+
+## 2.9.0 (beta) — 2026-12-04
+
+Album art moves out of playback and into the library build, gets bigger, and is shown in true gray. Everything from 2.8.0-powerlab (the Power lab page, its switches and logs) is still here.
+
+**Not run on the board yet.** It builds with zero warnings in project code (FLASH 97.5 %, RAM 96.0 %, SRAM4 10 KB). `tools/check_safety.py` passes. The host tests pass, including the new `test_library_art.c` and the grayscale cases in `test_eink.c`. So does the UI simulator.
+
+### Album art: decoded once, at library build
+- **No JPEG decode at playback any more.** 2.8.0 decoded the cover on every track change. Covers under 960 px got a full decode, read in 255-byte seeks with the audio pump between them. That was the ~3 s skip with art.
+- **Art pass.** After the library index is ready (browsing works meanwhile), each album's cover is decoded once:
+  - source: the embedded JPEG of one of its first four tracks, else cover.jpg, folder.jpg, front.jpg or albumart.jpg in its folder;
+  - output: 130×130 8-bit gray in `/.eplayer/art/XXXXXXXX.gra` (16 B header + 16,900 B);
+  - decoding runs in 12 ms slices from the main loop, into the library's build arena;
+  - untagged albums get one cover per folder.
+- **Playback** reads the album's file (one 17 KB read). A cover that isn't cached yet shows as no art, and appears while the pass runs (Now Playing retries every 3 s).
+- **Incremental.** Albums whose file exists are skipped. **Rebuild library** re-decodes them all. An interrupted pass (sleep, USB, card out) resumes after the next mount. `/.eplayer/art/done` records the index the pass finished for.
+- **Hidden folder.** `/.eplayer` gets the FAT hidden attribute (FatFs `FF_USE_CHMOD 1`, also in `third_party/fetch.sh`).
+- **Library format 2.** Existing indexes are rebuilt once, automatically.
+
+### Bigger art, true gray
+- **130×130** (was 120×120), centred at x = 35. The title sits in the 24 px between the art and the progress bar.
+- **Grayscale drive** (InkBoy's planner, back from the display-test copy; `docs/DISPLAY.md`):
+  - the art is error-diffused onto the panel's four true shades (black, dark gray, light gray, white) instead of black and white dots;
+  - the frame is true light gray;
+  - the switch to grayscale is one clean refresh, the first time art is shown; menus then run on the same drive without flashing;
+  - a library build or art pass takes the planner's memory back; the panel falls back to the dithered drive until it ends.
+- **Settings → Display → Art grayscale** (on by default): off = the dithered drive and 1-bit art as in 2.8.0.
+- **Memory:**
+  - playback's 57.6 KB JPEG accumulator is gone;
+  - the 104 KB plan borrows the library's idle build arena;
+  - the 10 KB follow-up masks use SRAM4;
+  - the planner's history (120 KB) is not used.
+
+### Diagnostics
+- **Power lab → LAST TRACK CHANGE:** tags / art / open / draw / settle times, art pass counters, and the panel drive mode. All of them are also logged to `/powerlab.log`.
+- **New crash-log steps:** art find / decode / write / load, gray planner / scan / mode switch.
+
+
 ## 2.8.0-powerlab (test) — 2026-12-04
 
 A test build for power: every change below has its own switch under **Settings → System → Power lab**, so each one can be measured, blamed or cleared separately. Details, defaults and the measuring procedure: `docs/POWERLAB.md`.

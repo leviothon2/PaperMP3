@@ -35,7 +35,7 @@ InkBoy credits PaperBoy by Wenting Zhang (Zephray) for the per-pixel driving ide
 | FatFs (ST mirror) | R0.15 | FatFs licence (BSD-style, ChaN) |
 | dr_libs (dr_mp3, dr_flac, dr_wav) | pinned commit | public domain / MIT-0 |
 | minimp4 | pinned commit | CC0 |
-| picojpeg | pinned commit | public domain |
+| picojpeg | pinned commit | public domain (fetched, not built since 2.9.1: app/imgdec.c decodes covers) |
 | Helix AAC (arduino-libhelix) | v0.8.6 | RPSL / RCSL - check fit before selling the product |
 | libopus | v1.5.2 | BSD-3-Clause |
 | TinyUSB | 0.17.0 | MIT |

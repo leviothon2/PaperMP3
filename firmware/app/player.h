@@ -44,6 +44,16 @@ void player_volume_delta(int8_t d);   /* +-1 per key repeat               */
 player_state_t player_state(void);
 const track_tags_t *player_tags(void);
 const uint8_t *player_art(void);      /* ART_SIZE^2 gray or NULL          */
+
+/* 2.9.0: where the last track change spent its time (Power lab page).   */
+typedef struct {
+    uint32_t seq;                         /* +1 per tags/art read          */
+    uint32_t tags_ms, art_ms, open_ms;
+} player_timing_t;
+const player_timing_t *player_timing(void);
+bool player_reload_art(void);         /* after the library's art pass     */
+void player_park(void);               /* 2.9.1: library update: close     */
+void player_unpark(void);             /* ... and carry on afterwards      */
 uint32_t player_pos_ms(void);         /* what you HEAR (buffer subtracted)*/
 uint32_t player_len_ms(void);
 uint32_t player_track_pos(void);

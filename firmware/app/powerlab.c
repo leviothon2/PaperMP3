@@ -151,6 +151,9 @@ void pl_event(pl_event_t ev, uint16_t arg)
     case PLE_CLK_FAIL: case PLE_PWM_FAIL: case PLE_HSI48_FAIL: case PLE_CODEC_FAIL:
     case PLE_DMA_FAIL: case PLE_QUARANTINE: case PLE_GOV_BOOST: case PLE_RTC_FAIL:
     case PLE_LS_NOSRC: case PLE_FEATURES:
+    case PLE_TC_TAGS: case PLE_TC_ART: case PLE_TC_OPEN: case PLE_TC_DRAW: case PLE_TC_SETTLE:
+    case PLE_ART_PASS: case PLE_ART_FAILS: case PLE_PANEL_GRAY:
+    case PLE_USB_LOST: case PLE_USB_UNDERRUN:
         log_queue(ev, arg);
         break;
     default:
@@ -170,6 +173,11 @@ static const char *ev_name(uint16_t ev)
         [PLE_DMA_FAIL] = "dma_fail", [PLE_FEATURES] = "features", [PLE_QUARANTINE] = "quarantine",
         [PLE_HV] = "hv", [PLE_DEEP_SLEEP] = "deep_sleep", [PLE_DEEP_WAKE] = "deep_wake",
         [PLE_LS_NOSRC] = "ls_nosrc", [PLE_RTC_FAIL] = "rtc_fail",
+        [PLE_TC_TAGS] = "track_tags_ms", [PLE_TC_ART] = "track_art_ms",
+        [PLE_TC_OPEN] = "track_open_ms", [PLE_TC_DRAW] = "track_draw_ms",
+        [PLE_TC_SETTLE] = "track_settle_ms", [PLE_ART_PASS] = "art_pass_written",
+        [PLE_ART_FAILS] = "art_pass_failed", [PLE_PANEL_GRAY] = "panel_grayscale",
+        [PLE_USB_LOST] = "usb_dac_packets_lost", [PLE_USB_UNDERRUN] = "usb_dac_underruns",
     };
     return (ev < PLE_COUNT && n[ev]) ? n[ev] : "?";
 }

@@ -104,4 +104,18 @@ typedef struct {
 } eink_stats_t;
 const eink_stats_t *eink_stats(void);
 
+/* ---- 2.9.0: grayscale album art --------------------------------------------
+ * The planner's ~104 KB comes from lend(need) (NULL = not now) and goes
+ * back with give_back(); the lender calls eink_gray_reclaim() before it
+ * reuses the memory. eink_gray_view(): the packed 2-bpp art view of the
+ * frame about to be refreshed (gfx_gray_view), or NULL when the screen
+ * has no art. The first refresh with a view switches the session to the
+ * grayscale drive (one clean refresh).                                    */
+#include <stddef.h>
+void eink_gray_set_source(void *(*lend)(size_t), void (*give_back)(void));
+void eink_gray_enable(bool on);
+void eink_gray_reclaim(void);
+void eink_gray_view(const uint8_t *packed, uint8_t x, uint8_t y, uint8_t w, uint8_t h);
+bool eink_gray_active(void);
+
 #endif /* EINK_H */

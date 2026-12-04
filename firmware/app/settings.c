@@ -73,6 +73,7 @@ static settings_t s_cfg = {
     .sd_clock_div  = 2,               /* 12 MHz (display test dt-0.2.0)    */
     .sd_4bit       = true,
     .hp_highz      = false,           /* IEMs / portable headphones        */
+    .art_gray      = true,
     .lab_mask      = PL_MASK_DEFAULT,
     .pl_pause      = 1,               /* 5 s                               */
     .pl_progress   = 2,               /* 10 s                              */
@@ -118,6 +119,9 @@ enum {
     FL_NO_NTC = 1u << 4, FL_SPI_FAST = 1u << 5, FL_HP = 1u << 6, FL_SONG_END = 1u << 7,
     FL_SW1_DOUBLE = 1u << 8, FL_ON_PRESS = 1u << 9, FL_SD_4BIT = 1u << 10,
     FL_HP_HIGHZ = 1u << 11,
+    FL_ART_BW = 1u << 12,               /* 2.9.0: art grayscale OFF (0 = on,
+                                           so 2.8.0 records keep it on)     */
+    FL_DEV = 1u << 13,                  /* 2.9.1: developer mode            */
 };
 
 static bool        s_sd_1bit_session;   /* DAT0-only fallback in use      */
@@ -144,7 +148,8 @@ static void flash_pack(flash_cfg_t *f)
         (s_cfg.no_thermistor ? FL_NO_NTC : 0) | (s_cfg.spi_fast ? FL_SPI_FAST : 0) |
         (s_cfg.hp_detect ? FL_HP : 0) | (s_cfg.timer_song_end ? FL_SONG_END : 0) |
         (s_cfg.sw1_double ? FL_SW1_DOUBLE : 0) | (s_cfg.nav_on_press ? FL_ON_PRESS : 0) |
-        (s_cfg.sd_4bit ? FL_SD_4BIT : 0) | (s_cfg.hp_highz ? FL_HP_HIGHZ : 0));
+        (s_cfg.sd_4bit ? FL_SD_4BIT : 0) | (s_cfg.hp_highz ? FL_HP_HIGHZ : 0) |
+        (s_cfg.art_gray ? 0 : FL_ART_BW) | (s_cfg.dev_mode ? FL_DEV : 0));
     f->lab_mask = s_cfg.lab_mask;
     f->pl_pause = s_cfg.pl_pause;       f->pl_progress = s_cfg.pl_progress;
     f->pl_batt = s_cfg.pl_batt;         f->pl_tick = s_cfg.pl_tick;
@@ -171,6 +176,8 @@ static void flash_unpack(const flash_cfg_t *f)
     s_cfg.sw1_double = f->flags & FL_SW1_DOUBLE; s_cfg.nav_on_press = f->flags & FL_ON_PRESS;
     s_cfg.sd_4bit = f->flags & FL_SD_4BIT;
     s_cfg.hp_highz = f->flags & FL_HP_HIGHZ;
+    s_cfg.art_gray = !(f->flags & FL_ART_BW);
+    s_cfg.dev_mode = f->flags & FL_DEV;
     s_cfg.lab_mask = f->lab_mask;
     s_cfg.pl_pause = f->pl_pause;       s_cfg.pl_progress = f->pl_progress;
     s_cfg.pl_batt = f->pl_batt;         s_cfg.pl_tick = f->pl_tick;
@@ -205,6 +212,7 @@ void settings_apply_display(void)
     eink_set_spi_fast(s_cfg.spi_fast);
     eink_set_ink(s_cfg.ink);
     eink_set_halo(s_cfg.halo);
+    eink_gray_enable(s_cfg.art_gray);
 }
 
 static void apply_sd_bus(void)
@@ -401,6 +409,8 @@ static void apply_kv(const char *k, const char *v)
     else if (!strcmp(k, "sd_clock_div"))  s_cfg.sd_clock_div = (uint8_t)atoi(v);
     else if (!strcmp(k, "sd_4bit"))       s_cfg.sd_4bit = atoi(v) != 0;
     else if (!strcmp(k, "hp_high_impedance")) s_cfg.hp_highz = atoi(v) != 0;
+    else if (!strcmp(k, "art_grayscale")) s_cfg.art_gray = atoi(v) != 0;
+    else if (!strcmp(k, "developer"))     s_cfg.dev_mode = atoi(v) != 0;
     else if (!strcmp(k, "lab_features"))  s_cfg.lab_mask = (uint16_t)strtoul(v, NULL, 16);
     else if (!strcmp(k, "lab_pause_off")) s_cfg.pl_pause = (uint8_t)atoi(v);
     else if (!strcmp(k, "lab_progress"))  s_cfg.pl_progress = (uint8_t)atoi(v);
@@ -417,7 +427,7 @@ static void clamp(void)
     if (s_cfg.contrast > 4)   s_cfg.contrast = 4;
     if (s_cfg.anim_speed > 2) s_cfg.anim_speed = 2;
     if (s_cfg.repeat > 2)     s_cfg.repeat = 0;
-    if (s_cfg.usb_default > 3) s_cfg.usb_default = 0;
+    if (s_cfg.usb_default > 3 || s_cfg.usb_default == 2) s_cfg.usb_default = 0;   /* 2.9.5: no DAC */
     if (s_cfg.sleep_timeout >= POWER_TIMEOUT_COUNT)
         s_cfg.sleep_timeout = POWER_TIMEOUT_DEFAULT;
     if (s_cfg.charge_ma < 32 || s_cfg.charge_ma > 800)
@@ -499,6 +509,7 @@ static void write_now(void)
     put("anim_speed=%u\n",    s_cfg.anim_speed);
     put("shuffle=%u\n",       s_cfg.shuffle ? 1 : 0);
     put("repeat=%u\n",        s_cfg.repeat);
+    put("# usb_default: 0 ask, 1 storage, 3 charge only (2.9.5: the USB DAC is gone)\n");
     put("usb_default=%u\n",   s_cfg.usb_default);
     put("album_art=%u\n",     s_cfg.album_art ? 1 : 0);
     put("dark_mode=%u\n",     s_cfg.dark_mode ? 1 : 0);
@@ -552,6 +563,10 @@ static void write_now(void)
     put("sd_4bit=%u\n",       s_cfg.sd_4bit ? 1 : 0);
     put("# hp_high_impedance: 1 = CS43131 high-voltage mode, only for >=600 ohm headphones\n");
     put("hp_high_impedance=%u\n", s_cfg.hp_highz ? 1 : 0);
+    put("# art_grayscale (2.9.0): 1 = album art on the panel's grayscale drive\n");
+    put("art_grayscale=%u\n", s_cfg.art_gray ? 1 : 0);
+    put("# developer (2.9.1): 1 = developer rows (Power lab, ink, charging...) shown in Settings\n");
+    put("developer=%u\n", s_cfg.dev_mode ? 1 : 0);
     put("# power lab (2.8.0): lab_features is a hex mask, see powerlab.h; the rest are indexes\n");
     put("# pause_off 0=3s 1=5s 2=10s 3=30s; progress 0=5s 1=8s 2=10s; batt_poll 0=1s 1=5s 2=10s 3=30s\n");
     put("# sleep_tick 0=250ms 1=1s 2=5s; cruise 0=48MHz(range 3) 1=AHB/4\n");

@@ -36,7 +36,7 @@ typedef enum {
     STEP_EINK_PARTIAL,
     STEP_USB_PROMPT,
     STEP_USB_ENTER_MSC,
-    STEP_USB_ENTER_DAC,
+    STEP_USB_ENTER_DAC,         /* (2.9.5: unused - the USB DAC is gone)  */
     STEP_USB_ENTER_CHARGE,
     STEP_USB_TASK,
     STEP_USB_LEAVE,
@@ -65,6 +65,15 @@ typedef enum {
     STEP_PL_CODEC_WAKE,         /* codec crystal + CLKOUT coming back     */
     STEP_PL_EINK_DMA,           /* panel upload by DMA                    */
     STEP_PL_LOG,                /* writing /powerlab.csv or .log          */
+    /* 2.9.0 */
+    STEP_ART_FIND,              /* art pass: locating a cover             */
+    STEP_ART_DECODE,            /* art pass: picojpeg MCU slice           */
+    STEP_ART_WRITE,             /* art pass: writing an art cache file    */
+    STEP_ART_LOAD,              /* playback: reading the cached cover     */
+    STEP_GRAY_PLAN,             /* grayscale planner (40k px walk)        */
+    STEP_GRAY_SCAN,             /* grayscale drive scan pair              */
+    STEP_GRAY_SWITCH,           /* panel drive mode change / reclaim      */
+    STEP_USB_ISR,               /* (2.9.3 USB DAC timer; unused 2.9.5)    */
     STEP_COUNT
 } diag_step_t;
 

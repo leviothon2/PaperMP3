@@ -1,21 +1,14 @@
 /**
  * @file    usb_descriptors.c
- * @brief   TinyUSB descriptor sets. Two mutually-exclusive personalities
- *          selected by g_usb_mode before tud_init():
- *            1 = MSC (mass storage, raw microSD)
- *            2 = UAC2 (stereo 16/24-bit, 44.1/48 kHz "USB DAC")
- *          Different PIDs so hosts don't cache the wrong configuration.
+ * @brief   TinyUSB descriptors: mass storage (raw microSD). 2.9.5: the UAC2
+ *          "USB DAC" configuration (PID 0x4002) is gone.
  */
 #include "tusb.h"
-#include "usb_descriptors.h"
 #include "stm32u5xx.h"
 #include <string.h>
 
-extern volatile uint8_t g_usb_mode;
-
 #define USB_VID   0xCAFE            /* replace with a real VID for production */
 #define USB_PID_MSC 0x4001
-#define USB_PID_DAC 0x4002
 
 /* ---- device ------------------------------------------------------------ */
 
@@ -38,10 +31,7 @@ static tusb_desc_device_t const desc_device = {
 
 uint8_t const *tud_descriptor_device_cb(void)
 {
-    static tusb_desc_device_t d;
-    d = desc_device;
-    d.idProduct = (g_usb_mode == 2) ? USB_PID_DAC : USB_PID_MSC;
-    return (uint8_t const *)&d;
+    return (uint8_t const *)&desc_device;
 }
 
 /* ---- configuration ------------------------------------------------------- */
@@ -59,26 +49,10 @@ static uint8_t const desc_cfg_msc[] = {
     TUD_MSC_DESCRIPTOR(ITF_NUM_MSC, 0, EPNUM_MSC_OUT, EPNUM_MSC_IN, 64),
 };
 
-/* UAC2: speaker topology, async, 1 clock source, 44.1/48 k, 24-in-32.
- * The descriptor macro lives in usb_descriptors.h (TinyUSB 0.17 ships it
- * only as example code, v1 assumed it was part of the library).          */
-#define EPNUM_AUDIO_OUT   0x02
-#define EPNUM_AUDIO_FB    0x82
-
-static uint8_t const desc_cfg_dac[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 2, 0, TUD_CONFIG_DESC_LEN +
-                          CFG_TUD_AUDIO_FUNC_1_DESC_LEN, 0x80, 100),
-    TUD_AUDIO_SPEAKER_STEREO_FB_DESCRIPTOR(
-        /*itfnum*/ 0, /*stridx*/ 2,
-        /*bytes/sample*/ 4, /*bits used*/ 24,
-        /*ep out*/ EPNUM_AUDIO_OUT, /*ep size*/ CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX,
-        /*ep feedback*/ EPNUM_AUDIO_FB, /*fb size*/ 4),
-};
-
 uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index;
-    return (g_usb_mode == 2) ? desc_cfg_dac : desc_cfg_msc;
+    return desc_cfg_msc;
 }
 
 /* ---- strings ---------------------------------------------------------------- */

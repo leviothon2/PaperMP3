@@ -28,6 +28,7 @@
 #include "diag.h"
 #include "podcast.h"
 #include "library.h"
+#include "artcache.h"
 #include "powerlab.h"
 #include "clock.h"
 #include "../audio/timestretch.h"
@@ -50,8 +51,9 @@ extern volatile bool g_sd_cd_changed;
 
 static player_state_t s_state = PLAYER_STOPPED;
 static track_tags_t   s_tags;
-static uint8_t        s_art[ART_SIZE * ART_SIZE];
+static uint8_t        s_art[ART_SIZE * ART_SIZE];   /* 2.9.0: 130x130 */
 static bool           s_has_art;
+static player_timing_t s_tl;                /* 2.9.0: last track change   */
 static dec_info_t     s_dinfo;
 static dsd_info_t     s_dsdinfo;
 static bool           s_is_dsd;
@@ -160,6 +162,34 @@ static bool seek_ms(uint32_t ms)
     return s_is_dsd ? dsd_seek_ms(ms) : dec_seek_ms(ms);
 }
 
+/* 2.9.0: tags, then the album's cover from the art cache (one 17 KB file
+ * read). Nothing is decoded here any more; a cover that isn't cached yet
+ * (art pass still running, or no usable JPEG) shows as no art.           */
+static void read_tags_art(void)
+{
+    uint32_t t0 = HAL_GetTick();
+    tags_read(s_path, &s_tags, NULL);
+    uint32_t t1 = HAL_GetTick();
+    s_has_art = settings_get()->album_art &&
+                artcache_load(artcache_key_for(&s_tags, s_path), s_art);
+    s_tags.has_art = s_has_art;
+    s_tl.tags_ms = t1 - t0;
+    s_tl.art_ms  = HAL_GetTick() - t1;
+    s_tl.seq++;
+}
+
+const player_timing_t *player_timing(void) { return &s_tl; }
+
+/* The art pass may write the current album's cover after the track was
+ * opened: try the cache again (true if art appeared).                    */
+bool player_reload_art(void)
+{
+    if (!s_track_open || s_has_art || !settings_get()->album_art || s_tags_pending) return false;
+    s_has_art = artcache_load(artcache_key_for(&s_tags, s_path), s_art);
+    s_tags.has_art = s_has_art;
+    return s_has_art;
+}
+
 /* Open playlist entry `pos`; read tags/art only when `with_tags`.        */
 static bool open_track(uint32_t pos, bool with_tags)
 {
@@ -173,12 +203,11 @@ static bool open_track(uint32_t pos, bool with_tags)
     if (with_tags) {
         s_tags_pending = false;
         diag_step(STEP_TRACK_TAGS);
-        settings_t *cfg = settings_get();
-        tags_read(s_path, &s_tags, cfg->album_art ? s_art : NULL);
-        s_has_art = s_tags.has_art;
+        read_tags_art();
     }
 
     diag_step(STEP_TRACK_OPEN);
+    uint32_t t_open = HAL_GetTick();
     if (dec_format_from_path(s_path) == DEC_FMT_DSD) {
         if (!dsd_open(s_path, &s_dsdinfo)) return false;
         if (s_dsdinfo.rate == DSD_256) { dsd_close(); return false; }
@@ -187,6 +216,7 @@ static bool open_track(uint32_t pos, bool with_tags)
         if (!dec_open(s_path, &s_dinfo)) return false;
     }
     s_track_open = true;
+    s_tl.open_ms = HAL_GetTick() - t_open;
     return true;
 }
 
@@ -511,6 +541,29 @@ void player_prepare_sleep(void)
     s_suspended = true;
 }
 
+/* 2.9.1: the library update needs the heap and the card to itself. Park =
+ * what system sleep does to the player (track closed, position kept);
+ * unpark = reopen it and play on if it was playing.                     */
+static bool s_parked, s_park_play;
+
+void player_park(void)
+{
+    s_parked = s_state != PLAYER_STOPPED;
+    s_park_play = s_state == PLAYER_PLAYING;
+    if (s_parked) player_prepare_sleep();
+}
+
+void player_unpark(void)
+{
+    if (!s_parked) return;
+    s_parked = false;
+    player_after_wake(true);
+    s_has_art = false;                        /* the covers were remade    */
+    (void)player_reload_art();
+    if (s_park_play && s_state == PLAYER_PAUSED) player_toggle_pause();
+    changed(true);
+}
+
 void player_after_wake(bool same_card)
 {
     if (!s_suspended) return;
@@ -815,9 +868,7 @@ void player_poll(void)
                 if (!advance(false)) stop_at_end();
             } else {
                 diag_step(STEP_TRACK_TAGS);
-                settings_t *cfg = settings_get();
-                tags_read(s_path, &s_tags, cfg->album_art ? s_art : NULL);
-                s_has_art = s_tags.has_art;
+                read_tags_art();
                 if (reuse_or_start_output()) {
                     remember_position(0);
                     changed(true);
@@ -847,16 +898,13 @@ void player_poll(void)
     }
 
     /* Gaplessly opened track: read its tags/art once the ring is well
-     * filled; the decode pump keeps running from tags.c's idle hook
-     * while the cover art decodes.                                        */
+     * filled; the decode pump keeps running from tags.c's idle hook.      */
     if (s_tags_pending && s_state == PLAYER_PLAYING && !pipe_hungry()) {
         s_tags_pending = false;
         diag_step(STEP_TRACK_TAGS);
-        settings_t *cfg = settings_get();
         tags_set_idle_hook(pump_hook);
-        tags_read(s_path, &s_tags, cfg->album_art ? s_art : NULL);
+        read_tags_art();
         tags_set_idle_hook(NULL);
-        s_has_art = s_tags.has_art;
         remember_position(0);
         changed(true);
     }

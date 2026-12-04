@@ -88,6 +88,10 @@ typedef enum {
     PLE_HSI48_ON, PLE_HSI48_OFF, PLE_HSI48_FAIL, PLE_CODEC_STBY, PLE_CODEC_WAKE,
     PLE_CODEC_FAIL, PLE_DMA_FAIL, PLE_FEATURES, PLE_QUARANTINE, PLE_HV,
     PLE_DEEP_SLEEP, PLE_DEEP_WAKE, PLE_LS_NOSRC, PLE_RTC_FAIL,
+    /* 2.9.0: track-change timing (ms), art pass, panel drive mode         */
+    PLE_TC_TAGS, PLE_TC_ART, PLE_TC_OPEN, PLE_TC_DRAW, PLE_TC_SETTLE,
+    PLE_ART_PASS, PLE_ART_FAILS, PLE_PANEL_GRAY,
+    PLE_USB_LOST, PLE_USB_UNDERRUN,       /* 2.9.3 USB DAC; unused 2.9.5   */
     PLE_COUNT
 } pl_event_t;
 void pl_event(pl_event_t ev, uint16_t arg);

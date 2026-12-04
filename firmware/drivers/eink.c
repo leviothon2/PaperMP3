@@ -16,6 +16,17 @@
  * proved stable on the glass. That also drops the OTP code from the
  * driver and the second frame buffer the classic drive diffed against.
  *
+ * 2.9.0: InkBoy's grayscale drive is back for album art. Its 104 KB plan
+ * lives in memory lent by the library (its build arena, idle outside
+ * builds); a session runs in one drive mode, so:
+ *   - the switch to grayscale happens at the first refresh that shows art
+ *     (one clean refresh), and the session then stays grayscale for every
+ *     screen - outside the art view the planner drives plain black/white;
+ *   - when the library needs its arena back (rebuild, art pass) the
+ *     session ends and the next refresh starts a dithered one;
+ *   - "Art grayscale" off ends it the same way.
+ * Ink pulses and the halo setting apply to the dithered drive only.
+ *
  * Lessons taken over from the display-test firmware:
  *   - a BUSY timeout or SPI error is a fault, not "fail soft": the device
  *     is closed (deep sleep attempt, OE low, pins low) and re-opened from a
@@ -73,6 +84,15 @@ static uint8_t  s_fail_tries;
 static uint32_t s_fail_t;
 static eink_stats_t s_stats;
 
+/* 2.9.0 grayscale */
+static bool        s_gray_on;            /* "Art grayscale" setting        */
+static bool        s_session_gray;       /* the running session's mode     */
+static void       *s_gray_ws;            /* lent planner memory            */
+static void     *(*s_gray_lend)(size_t);
+static void      (*s_gray_give_back)(void);
+static const uint8_t *s_gray_packed;     /* NULL: no art on screen         */
+static game_view_t s_gray_view;
+
 static void (*s_hook)(void);
 static bool   s_in_hook;
 static void (*s_power_hook)(bool analog);
@@ -123,7 +143,45 @@ static void dev_close(void)
     if (s_dev) (void)ssd1681_destroy(s_dev);    /* deep sleep, OE low, pins low */
     s_dev = NULL;
     power_note(false);
-    s_fast_session = s_analog = s_session_due = false;
+    s_fast_session = s_analog = s_session_due = s_session_gray = false;
+}
+
+/* ---- 2.9.0: grayscale workspace ------------------------------------------- */
+
+static bool gray_ws_ensure(void)
+{
+    if (s_gray_ws) return true;
+    if (!s_gray_on || !s_gray_lend) return false;
+    size_t need = fast_display_gray_workspace_bytes();
+    void *m = s_gray_lend(need);
+    if (!m) return false;
+    if (!fast_display_set_gray_workspace(m, need)) {
+        if (s_gray_give_back) s_gray_give_back();
+        return false;
+    }
+    s_gray_ws = m;
+    return true;
+}
+
+/* The next session's mode: grayscale while enabled and memory is lent, if
+ * art is on screen or the session being renewed already was grayscale.   */
+static bool gray_wanted(void)
+{
+    return s_gray_on && (s_gray_packed || s_session_gray) && gray_ws_ensure();
+}
+
+static void gray_drop(bool give_back)
+{
+    uint32_t step = g_diag_step;
+    diag_step(STEP_GRAY_SWITCH);
+    if (s_session_gray) {                       /* the plan is going away  */
+        s_fast_session = false;                 /* next refresh: dithered  */
+        s_session_gray = false;
+    }
+    (void)fast_display_set_gray_workspace(NULL, 0);
+    if (s_gray_ws && give_back && s_gray_give_back) s_gray_give_back();
+    s_gray_ws = NULL;
+    g_diag_step = step;
 }
 
 static void fault(esp_err_t err, const char *what)
@@ -182,12 +240,18 @@ static bool fast_begin(void)
                   (!s_fast_session && ssd1681_update_count(s_dev) > 64u)))
         dev_close();
     if (!dev_open()) return false;
+    const bool gray = gray_wanted();
     power_note(true);                           /* boosters about to run   */
     diag_step(STEP_EINK_FULL);
     esp_err_t err = fast_display_set_dither_pulses(s_ink, s_ink);
     diag_step(STEP_EINK_FULL_WAIT);
-    if (err == ESP_OK) err = fast_display_full(s_dev, s_fb, DISPLAY_DITHERED);
-    if (err != ESP_OK) { fault(err, "fast full"); return false; }
+    if (gray) fast_display_set_gray_game_view(s_gray_packed, s_gray_view);
+    if (err == ESP_OK)
+        err = fast_display_full(s_dev, s_fb, gray ? DISPLAY_GRAYSCALE : DISPLAY_DITHERED);
+    if (err != ESP_OK) { fault(err, gray ? "gray full" : "fast full"); return false; }
+    if (gray != s_session_gray)
+        ESP_LOGI(TAG, "PANEL_MODE,%s", gray ? "grayscale" : "dithered");
+    s_session_gray = gray;
     s_fast_session = true;
     s_analog = s_session_due = false;
     power_note(false);                          /* the full ends analog-off */
@@ -199,7 +263,7 @@ static bool fast_begin(void)
 static bool fast_scan(void)
 {
     if (!s_analog) power_note(true);            /* boosters about to run   */
-    diag_step(STEP_EINK_PARTIAL);
+    diag_step(s_session_gray ? STEP_GRAY_SCAN : STEP_EINK_PARTIAL);
     esp_err_t err = fast_display_update(s_dev, s_fb);
     if (err != ESP_OK) { fault(err, "fast scan"); return false; }
     s_analog = true;
@@ -237,7 +301,10 @@ static void partial(void)
     s_tail_ms = (s_next_short && s_short_ok) ? SHORT_ANALOG_IDLE_MS : FAST_ANALOG_IDLE_MS;
     s_next_short = false;
 
-    if (s_fast_session && !near_limit()) {
+    /* 2.9.0: art on screen and the session is dithered: switch now (one
+     * clean refresh) if the planner can have its memory.                  */
+    bool to_gray = s_fast_session && !s_session_gray && s_gray_packed && gray_wanted();
+    if (s_fast_session && !near_limit() && !to_gray) {
         (void)fast_scan();
         return;
     }
@@ -391,3 +458,29 @@ void eink_rail_cycled(void)
 }
 
 const eink_stats_t *eink_stats(void) { return &s_stats; }
+
+/* ---- public: grayscale (2.9.0) ---------------------------------------------------------- */
+
+void eink_gray_set_source(void *(*lend)(size_t), void (*give_back)(void))
+{
+    s_gray_lend = lend;
+    s_gray_give_back = give_back;
+}
+
+void eink_gray_enable(bool on)
+{
+    if (s_gray_on == on) return;
+    s_gray_on = on;
+    if (!on) gray_drop(true);
+}
+
+void eink_gray_reclaim(void) { gray_drop(false); }
+
+void eink_gray_view(const uint8_t *packed, uint8_t x, uint8_t y, uint8_t w, uint8_t h)
+{
+    s_gray_packed = packed;
+    s_gray_view = (game_view_t){ x, y, w, h };
+    fast_display_set_gray_game_view(packed, s_gray_view);
+}
+
+bool eink_gray_active(void) { return s_fast_session && s_session_gray; }

@@ -215,7 +215,8 @@ static bool sleep_blocked(void)
     /* Always on while music plays or the host owns the device.           */
     return player_state() == PLAYER_PLAYING || usb_app_active() ||
            buttons_any_pressed() ||
-           library_state() == LIB_BUILDING || library_state() == LIB_SCANNING;
+           library_state() == LIB_BUILDING || library_state() == LIB_SCANNING ||
+           library_busy();                      /* 2.9.0: art pass        */
 }
 
 static bool s_sleep_req;
@@ -471,7 +472,7 @@ void sdcard_kernel_clock_request(void) { power_hsi48_use(); }
 static bool usb_stack_up(void)
 {
     usb_state_t u = usb_app_state();
-    return u == USB_MSC || u == USB_DAC;
+    return u == USB_MSC;
 }
 
 static void hsi48_off(void)
@@ -530,9 +531,11 @@ static bool boost_needed(void)
 {
     if (!pl_on(PL_CLK_CRUISE)) return true;
     usb_state_t u = usb_app_state();
-    if (u == USB_MSC || u == USB_DAC || u == USB_PROMPT) return true;
+    if (u == USB_MSC || u == USB_PROMPT) return true;
     lib_state_t ls = library_state();
-    if (ls == LIB_BUILDING || ls == LIB_SCANNING) return true;
+    if (ls == LIB_BUILDING || ls == LIB_SCANNING || library_busy()) return true;
+    /* 2.9.0: the grayscale planner walks 40,000 pixels per scan pair.    */
+    if (eink_gray_active() && eink_settling()) return true;
     return player_needs_boost();
 }
 
@@ -587,7 +590,7 @@ static void codec_service(uint32_t now)
 {
     if (s_pwm_votes & PWMV_CODEC && now - s_codec_start_t >= 500u)
         power_pwm_vote(PWMV_CODEC, false);
-    bool running = pipe_mode() != PIPE_IDLE || usb_app_state() == USB_DAC;
+    bool running = pipe_mode() != PIPE_IDLE;
     power_pwm_vote(PWMV_AUDIO, pipe_mode() != PIPE_IDLE);
     if (running) { s_out_idle_since = now; return; }
     if (cs43131_clocks_on()) s_stby_ours = false;
@@ -657,10 +660,10 @@ static bool lsleep_ok(uint32_t now)
 {
     if (!pl_on(PL_LSLEEP) || !s_rtc_ok) return false;
     if (player_state() == PLAYER_PLAYING || pipe_mode() != PIPE_IDLE) return false;
-    if (usb_app_state() == USB_MSC || usb_app_state() == USB_DAC ||
+    if (usb_app_state() == USB_MSC ||
         usb_app_state() == USB_PROMPT) return false;
     lib_state_t ls = library_state();
-    if (ls == LIB_BUILDING || ls == LIB_SCANNING) return false;
+    if (ls == LIB_BUILDING || ls == LIB_SCANNING || library_busy()) return false;
     if (now - s_btn_wake_t < 150u) return false;       /* let debounce run */
     if (!buttons_idle() || buttons_reboot_request()) return false;
     if (eink_settling() || eink_analog_on()) return false;

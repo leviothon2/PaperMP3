@@ -163,6 +163,13 @@ bool buttons_any_pressed(void)
     return false;
 }
 
+/* 2.9.1: how long SW2 + SW3 (alone) have been held, 0 = not held.       */
+uint32_t buttons_nav_chord_ms(void)
+{
+    uint32_t st = s_nav_chord_start;
+    return st ? HAL_GetTick() - st : 0;
+}
+
 btn_reboot_t buttons_reboot_request(void) { return s_reboot_req; }
 
 /* 2.8.0-powerlab: nothing for the 1 ms sampler to do - no key down (raw

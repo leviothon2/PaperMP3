@@ -1,12 +1,11 @@
 /**
  * @file    usb_app.c
  * @brief   TinyUSB device glue: VBUS-triggered mode prompt, MSC backed by
- *          raw SD blocks, UAC2 streaming into the audio pipeline.
+ *          raw SD blocks.
  *
  * Mode flow:
  *   VBUS present (nPM1300)  -> input-current limit from CC, prompt
- *   user picks storage/DAC/charge -> tud_init with the right descriptor
- *   set (usb_descriptors.c switches on g_usb_mode)
+ *   user picks storage/charge -> tud_init (storage)
  *   no enumeration within USB_ENUM_TIMEOUT_MS (a charger, not a computer)
  *   -> charge-only; storage ejected by the host -> charge-only (player
  *   usable again, card remounted).
@@ -20,13 +19,10 @@
  * On detach the card is re-mounted and the "Play all" cache invalidated
  * (the host may have added or removed music).
  *
- * UAC2: 44.1/48/88.2/96 kHz, 24-in-32-bit stereo, asynchronous with a feedback
- * endpoint. TinyUSB computes the feedback from its own FIFO fill level
- * ("FIFO count" method), so audio is pulled from that FIFO only as fast
- * as the DAC consumes it - the FIFO level then tracks the clock offset
- * between host and DAC crystal. (v1 drained the FIFO in the RX callback,
- * which pinned it at empty and made the feedback meaningless.)
- * 2.6.0: every rate is played natively (no resampling).
+ * 2.9.5: the USB DAC (UAC2) personality is removed. It never played clean
+ * on this board: isochronous packets were lost (TinyUSB 0.17 re-arms the
+ * OUT endpoint from task context; 2.9.3 measured ~827 of 1000 packets/s
+ * even with the stack on a 1 kHz timer). See CHANGELOG 2.9.5.
  *
  * V2: VDDUSB is the switched 3.3 V rail - it is (re)validated here every
  * time a USB personality starts, and invalidated by power.c before sleep.
@@ -41,14 +37,11 @@
 #include "board.h"
 #include "../drivers/npm1300.h"
 #include "../drivers/sdcard.h"
-#include "../drivers/cs43131.h"
-#include "../audio/audio_pipeline.h"
 #include "stm32u5xx_hal.h"
 
 #include "tusb.h"
 #include <string.h>
 
-volatile uint8_t g_usb_mode;             /* read by usb_descriptors.c     */
 
 #define USB_ENUM_TIMEOUT_MS  6000u       /* no host by then = charger     */
 
@@ -114,6 +107,7 @@ static void usb_stack_stop(void)
     s_tud_up = false;
 }
 
+
 static void enter_mode(usb_state_t mode)
 {
     s_enter_t = HAL_GetTick();
@@ -126,18 +120,8 @@ static void enter_mode(usb_state_t mode)
         /* Hand the raw card to the host - unmount our filesystem view.   */
         settings_unmount();
         s_state = mode;
-        g_usb_mode = 1;
         usb_phy_enable();
         s_tud_up = tud_init(0);
-    } else if (mode == USB_DAC) {
-        diag_step(STEP_USB_ENTER_DAC);
-        player_stop();
-        s_state = mode;
-        g_usb_mode = 2;
-        usb_phy_enable();
-        s_tud_up = tud_init(0);
-        /* v2.4: no pipe_start here - the DAC/HP amp powers up when the
-         * host starts streaming (uac_pump), not at plug-in.              */
     } else {
         /* USB_CHARGE: nothing to do - nPM1300 charges autonomously.      */
         diag_step(STEP_USB_ENTER_CHARGE);
@@ -146,13 +130,12 @@ static void enter_mode(usb_state_t mode)
     ui_usb_mode_changed();
 }
 
-/* Storage/DAC personality off; card back to the player.                  */
+/* Storage personality off; card back to the player.                      */
 static void stop_personality(void)
 {
     diag_step(STEP_USB_LEAVE);
     bool was_msc = (s_state == USB_MSC);
     usb_stack_stop();
-    if (s_state == USB_DAC) pipe_stop();
     if (was_msc) {
         s_state = USB_CHARGE;            /* storage no longer owned       */
         /* settings_mount() re-reads settings.txt (the host may have
@@ -171,7 +154,7 @@ static void fall_back_to_charge(const char *why)
 
 static void leave_mode(void)
 {
-    if (s_state == USB_MSC || s_state == USB_DAC) stop_personality();
+    if (s_state == USB_MSC) stop_personality();
     ui_close_usb_prompt();
     s_state = USB_OFF;
     ui_usb_mode_changed();
@@ -196,7 +179,7 @@ void usb_app_shutdown(void)
 void usb_app_prepare_sleep(void)
 {
     /* Only the prompt / charge-only states can reach sleep (storage and
-     * DAC block it). An unanswered prompt is closed - it re-opens on wake
+     * block it). An unanswered prompt is closed - it re-opens on wake
      * because VBUS is still there; "charge only" is kept so a button wake
      * while charging doesn't ask again.                                  */
     if (s_state == USB_PROMPT) {
@@ -213,55 +196,6 @@ void usb_app_vbus_replugged(void)
     s_first_poll = true;            /* check now and re-apply the limit   */
 }
 
-/* ---- UAC2 streaming (main-loop context) ------------------------------------- */
-
-#if CFG_TUD_AUDIO
-static volatile uint32_t s_uac_rate = 44100;
-static volatile bool     s_uac_rate_changed;
-static volatile bool     s_uac_streaming;
-
-static void uac_pump(void)
-{
-    if (s_uac_rate_changed) {
-        s_uac_rate_changed = false;
-        if (pipe_mode() != PIPE_IDLE) {   /* restart only if running      */
-            pipe_start_pcm(s_uac_rate);   /* resampler handles 48 k       */
-            cs43131_set_volume(settings_get()->volume);
-        }
-    }
-    if (s_uac_streaming && pipe_mode() == PIPE_IDLE) {
-        pipe_start_pcm(s_uac_rate);       /* first stream: amp up now     */
-        cs43131_set_volume(settings_get()->volume);
-    }
-    if (!s_uac_streaming || pipe_mode() != PIPE_PCM) return;
-
-    /* Keep ~25 ms in the DAC ring; the rest waits in TinyUSB's FIFO so
-     * its fill level drives the feedback endpoint.                       */
-    static uint8_t buf[192 * 8];          /* 192 frames x 8 bytes         */
-    static int32_t frames[192 * 2];
-    const uint32_t target = s_uac_rate / 40u;
-    for (;;) {
-        uint32_t fill = pipe_fill_frames();
-        if (fill >= target) break;
-        uint16_t avail = tud_audio_available();
-        if (avail < 8) break;
-        uint16_t n = tud_audio_read(buf, avail < sizeof buf ? (avail & ~7u)
-                                                            : sizeof buf);
-        uint32_t nf = n / 8u;
-        for (uint32_t i = 0; i < nf * 2; i++) {
-            const uint8_t *p = &buf[i * 4];
-            frames[i] = (int32_t)((uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-                                  ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24));
-        }
-        /* 2.7.0 headphone gate: the stream is still consumed (the host's
-         * feedback loop needs that) but silence goes to the DAC.          */
-        if (!player_output_allowed()) memset(frames, 0, nf * 2u * sizeof frames[0]);
-        pipe_push_pcm(frames, nf);
-        if (!nf) break;
-    }
-}
-#endif
-
 /* ---- poll ---------------------------------------------------------------------- */
 
 void usb_app_service(void)
@@ -271,9 +205,6 @@ void usb_app_service(void)
     uint32_t step = g_diag_step;
     diag_step(STEP_USB_TASK);
     tud_task();
-#if CFG_TUD_AUDIO
-    if (s_state == USB_DAC) uac_pump();
-#endif
     g_diag_step = step;
     s_in_service = false;
 }
@@ -347,7 +278,6 @@ void usb_app_poll(void)
     if (s_state == USB_PROMPT) {
         switch (ui_usb_choice()) {
         case UI_USB_MSC:    enter_mode(USB_MSC);    break;
-        case UI_USB_DAC:    enter_mode(USB_DAC);    break;
         case UI_USB_CHARGE: enter_mode(USB_CHARGE); break;
         default: break;                  /* still waiting on the user     */
         }
@@ -357,7 +287,7 @@ void usb_app_poll(void)
 
     /* No computer on the other end (charger / power bank): don't hold the
      * player hostage - fall back to charge-only.                         */
-    if (s_state == USB_MSC || s_state == USB_DAC) {
+    if (s_state == USB_MSC) {
         if (tud_mounted()) s_was_mounted = true;
         if (!s_was_mounted && now - s_enter_t >= USB_ENUM_TIMEOUT_MS)
             fall_back_to_charge("No computer - charging");
@@ -366,7 +296,7 @@ void usb_app_poll(void)
     }
 }
 
-bool usb_app_active(void) { return s_state == USB_MSC || s_state == USB_DAC; }
+bool usb_app_active(void) { return s_state == USB_MSC; }
 bool usb_app_busy(void) { return usb_app_active(); }
 bool usb_app_storage_owned(void) { return s_state == USB_MSC; }
 
@@ -442,144 +372,3 @@ int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const scsi_cmd[16],
 }
 #endif /* CFG_TUD_MSC */
 
-/* ====================================================================== *
- *  TinyUSB UAC2 callbacks - USB DAC
- * ====================================================================== */
-#if CFG_TUD_AUDIO
-
-/* 2.6.0: up to 96 kHz (full-speed USB: 96 k x 2 ch x 4 B = 768 B/ms, the
- * most a 1023-byte isochronous packet carries); every rate plays
- * natively on the DAC (48 k family via its PLL).                         */
-static const uint32_t k_rates[] = { 44100, 48000, 88200, 96000 };
-#define N_RATES (sizeof k_rates / sizeof k_rates[0])
-
-static int8_t  s_mute[3];
-static int16_t s_vol[3];               /* 1/256 dB                        */
-
-static bool clock_get(uint8_t rhport, audio_control_request_t const *req)
-{
-    if (req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ) {
-        if (req->bRequest == AUDIO_CS_REQ_CUR) {
-            audio_control_cur_4_t cur = { (int32_t)tu_htole32(s_uac_rate) };
-            return tud_audio_buffer_and_schedule_control_xfer(rhport,
-                    (tusb_control_request_t const *)req, &cur, sizeof cur);
-        }
-        if (req->bRequest == AUDIO_CS_REQ_RANGE) {
-            audio_control_range_4_n_t(N_RATES) r = { .wNumSubRanges = tu_htole16(N_RATES) };
-            for (unsigned i = 0; i < N_RATES; i++) {
-                r.subrange[i].bMin = (int32_t)k_rates[i];
-                r.subrange[i].bMax = (int32_t)k_rates[i];
-                r.subrange[i].bRes = 0;
-            }
-            return tud_audio_buffer_and_schedule_control_xfer(rhport,
-                    (tusb_control_request_t const *)req, &r, sizeof r);
-        }
-    } else if (req->bControlSelector == AUDIO_CS_CTRL_CLK_VALID &&
-               req->bRequest == AUDIO_CS_REQ_CUR) {
-        audio_control_cur_1_t v = { .bCur = 1 };
-        return tud_audio_buffer_and_schedule_control_xfer(rhport,
-                (tusb_control_request_t const *)req, &v, sizeof v);
-    }
-    return false;
-}
-
-static bool fu_get(uint8_t rhport, audio_control_request_t const *req)
-{
-    uint8_t ch = req->bChannelNumber < 3 ? req->bChannelNumber : 0;
-    if (req->bControlSelector == AUDIO_FU_CTRL_MUTE && req->bRequest == AUDIO_CS_REQ_CUR) {
-        audio_control_cur_1_t m = { .bCur = s_mute[ch] };
-        return tud_audio_buffer_and_schedule_control_xfer(rhport,
-                (tusb_control_request_t const *)req, &m, sizeof m);
-    }
-    if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
-        if (req->bRequest == AUDIO_CS_REQ_RANGE) {
-            audio_control_range_2_n_t(1) r = {
-                .wNumSubRanges = tu_htole16(1),
-                .subrange[0] = { .bMin = tu_htole16(-63 * 256), .bMax = 0,
-                                 .bRes = tu_htole16(128) }
-            };
-            return tud_audio_buffer_and_schedule_control_xfer(rhport,
-                    (tusb_control_request_t const *)req, &r, sizeof r);
-        }
-        if (req->bRequest == AUDIO_CS_REQ_CUR) {
-            audio_control_cur_2_t v = { .bCur = tu_htole16(s_vol[ch]) };
-            return tud_audio_buffer_and_schedule_control_xfer(rhport,
-                    (tusb_control_request_t const *)req, &v, sizeof v);
-        }
-    }
-    return false;
-}
-
-static void apply_host_volume(void)
-{
-    /* Host master volume (0 .. -63 dB) -> the DAC's 0..100 scale.        */
-    if (s_mute[0]) { cs43131_set_volume(0); return; }
-    int32_t db256 = s_vol[0];
-    if (db256 < -63 * 256) db256 = -63 * 256;
-    if (db256 > 0) db256 = 0;
-    cs43131_set_volume((uint8_t)(100 + (db256 * 100) / (63 * 256 + 1) ));
-}
-
-bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request)
-{
-    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
-    if (req->bEntityID == UAC2_ENTITY_CLOCK)        return clock_get(rhport, req);
-    if (req->bEntityID == UAC2_ENTITY_FEATURE_UNIT) return fu_get(rhport, req);
-    return false;
-}
-
-bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request,
-                                 uint8_t *buf)
-{
-    (void)rhport;
-    audio_control_request_t const *req = (audio_control_request_t const *)p_request;
-    if (req->bRequest != AUDIO_CS_REQ_CUR) return false;
-
-    if (req->bEntityID == UAC2_ENTITY_CLOCK &&
-        req->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ &&
-        req->wLength == sizeof(audio_control_cur_4_t)) {
-        uint32_t r = (uint32_t)((audio_control_cur_4_t const *)buf)->bCur;
-        if (r != s_uac_rate) { s_uac_rate = r; s_uac_rate_changed = true; }
-        return true;
-    }
-    if (req->bEntityID == UAC2_ENTITY_FEATURE_UNIT) {
-        uint8_t ch = req->bChannelNumber < 3 ? req->bChannelNumber : 0;
-        if (req->bControlSelector == AUDIO_FU_CTRL_MUTE &&
-            req->wLength == sizeof(audio_control_cur_1_t)) {
-            s_mute[ch] = ((audio_control_cur_1_t const *)buf)->bCur;
-            apply_host_volume();
-            return true;
-        }
-        if (req->bControlSelector == AUDIO_FU_CTRL_VOLUME &&
-            req->wLength == sizeof(audio_control_cur_2_t)) {
-            s_vol[ch] = ((audio_control_cur_2_t const *)buf)->bCur;
-            apply_host_volume();
-            return true;
-        }
-    }
-    return false;
-}
-
-bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_request)
-{
-    (void)rhport;
-    uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
-    s_uac_streaming = (alt != 0);
-    return true;
-}
-
-bool tud_audio_set_itf_close_EP_cb(uint8_t rhport, tusb_control_request_t const *p_request)
-{
-    (void)rhport; (void)p_request;
-    s_uac_streaming = false;
-    return true;
-}
-
-void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf,
-                                  audio_feedback_params_t *fb)
-{
-    (void)func_id; (void)alt_itf;
-    fb->method      = AUDIO_FEEDBACK_METHOD_FIFO_COUNT;
-    fb->sample_freq = s_uac_rate;
-}
-#endif /* CFG_TUD_AUDIO */

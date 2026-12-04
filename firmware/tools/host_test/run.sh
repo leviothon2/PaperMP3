@@ -14,6 +14,7 @@ gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
     -Istub -I$R/Core/esp_compat -I$R/Core/Inc -I$R/drivers -I$R/drivers/ssd1681_fast -I$R/drivers/inkboy -I$R/assets \
     test_eink.c host_port.c $R/drivers/eink.c $R/drivers/gfx.c $R/assets/font_ui18b.c \
     $R/drivers/ssd1681_fast/ssd1681_fast.c $R/drivers/inkboy/fast_display.c $R/drivers/inkboy/drive_counters.c \
+    $R/drivers/inkboy/gray_plan.c $R/drivers/inkboy/gray_plan_parallel.c \
     -o host_test_eink
 ./host_test_eink
 gcc -std=gnu11 -O2 -Wall -Wextra -I$R/audio test_timestretch.c $R/audio/timestretch.c -lm -o host_test_ts
@@ -29,6 +30,20 @@ gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
     test_storage.c $R/app/playlist.c $R/app/podcast.c ff_host/ff.c ff_host/ffunicode.c \
     -o host_test_storage
 ./host_test_storage
+# 3a. 2.9.1 cover decoders (PNG, JPEG baseline + progressive) against Pillow, with ASan/UBSan,
+#     plus truncated and corrupted files.
+python3 gen_imgdec_fixtures.py imgdec_fixtures.h 2>/dev/null
+gcc -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -I$R/app \
+    test_imgdec.c $R/app/imgdec.c -lm -o host_test_imgdec
+./host_test_imgdec | tail -1
+# 3b. 2.9.0 art cache: library build + art pass (library.c, tags.c, artcache.c, picojpeg) on the
+#     RAM disk, with JPEG fixtures made by Pillow.
+python3 gen_art_fixtures.py art_fixtures.h
+gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
+    -Istub -Iff_host -I. -I$R/Core/Inc -I$R/app -I$R/audio \
+    test_library_art.c $R/app/library.c $R/app/artcache.c $R/app/imgdec.c $R/audio/tags.c \
+    $R/app/playlist.c $R/app/podcast.c ff_host/ff.c ff_host/ffunicode.c -lm -o host_test_library_art
+./host_test_library_art
 # 4. headphone detect (2.7.1): drivers/cs43131.c against a model of the codec's detect block and
 #    the INT line - plug/unplug both ways from either boot state, a missed EXTI edge, unplug and
 #    plug during system sleep; each also with HP_STATUS polarity swapped.

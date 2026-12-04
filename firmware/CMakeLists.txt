@@ -11,8 +11,8 @@
 
 cmake_minimum_required(VERSION 3.22)
 project(eink_mp3 C ASM)
-set(FW_VERSION "2.8.0-powerlab")
-set(FW_CHANNEL "test")
+set(FW_VERSION "2.9.5")
+set(FW_CHANNEL "beta")
 
 set(CMAKE_C_STANDARD 11)
 if(NOT CMAKE_BUILD_TYPE)
@@ -50,6 +50,8 @@ add_executable(${PROJECT_NAME}
     drivers/ssd1681_fast/ssd1681_port_stm32.c
     drivers/inkboy/fast_display.c
     drivers/inkboy/drive_counters.c
+    drivers/inkboy/gray_plan.c
+    drivers/inkboy/gray_plan_parallel.c
     Core/esp_compat/esp_compat.c
     drivers/gfx.c
     drivers/cs43131.c
@@ -76,6 +78,8 @@ add_executable(${PROJECT_NAME}
     app/usb_descriptors.c
     app/diskio_sd.c
     app/library.c
+    app/artcache.c
+    app/imgdec.c
     app/fuelgauge.c
     app/fwupdate.c
     app/flash_store.c
@@ -93,7 +97,6 @@ add_executable(${PROJECT_NAME}
     # third-party (single-file / small libs)
     ${TP}/fatfs/ff.c
     ${TP}/fatfs/ffunicode.c
-    ${TP}/picojpeg/picojpeg.c
     # Helix AAC, libopus and TinyUSB: source lists in their sources.cmake
 )
 
@@ -130,7 +133,7 @@ file(GLOB HAL_SRC
 )
 target_sources(${PROJECT_NAME} PRIVATE ${HAL_SRC})
 set_source_files_properties(${HAL_SRC} ${TP}/fatfs/ff.c ${TP}/fatfs/ffunicode.c
-    ${TP}/picojpeg/picojpeg.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
+    PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
 
 target_include_directories(${PROJECT_NAME} PRIVATE
     Core/Inc
@@ -147,7 +150,6 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${TP}/fatfs
     ${TP}/dr_libs
     ${TP}/minimp4
-    ${TP}/picojpeg
     ${TP}/helix-aac
     ${TP}/opus/include
     ${TP}/tinyusb/src
@@ -193,6 +195,7 @@ list(APPEND SPEED_SRC
     # the per-pixel drive planner runs once per 20 ms scan
     ${CMAKE_CURRENT_SOURCE_DIR}/drivers/inkboy/drive_counters.c
     ${CMAKE_CURRENT_SOURCE_DIR}/drivers/inkboy/fast_display.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/drivers/inkboy/gray_plan.c
     ${CMAKE_CURRENT_SOURCE_DIR}/drivers/ssd1681_fast/ssd1681_fast.c)
 set_property(SOURCE ${SPEED_SRC} APPEND PROPERTY COMPILE_OPTIONS -O2)
 

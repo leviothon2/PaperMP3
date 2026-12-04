@@ -161,6 +161,14 @@ static const char *const k_steps[STEP_COUNT] = {
     [STEP_PL_CODEC_WAKE]    = "codec crystal start",
     [STEP_PL_EINK_DMA]      = "panel dma upload",
     [STEP_PL_LOG]           = "powerlab log write",
+    [STEP_USB_ISR]          = "usb dac timer",
+    [STEP_ART_FIND]         = "art pass: find cover",
+    [STEP_ART_DECODE]       = "art pass: jpeg decode",
+    [STEP_ART_WRITE]        = "art pass: cache write",
+    [STEP_ART_LOAD]         = "art cache load",
+    [STEP_GRAY_PLAN]        = "gray planner",
+    [STEP_GRAY_SCAN]        = "gray drive scan",
+    [STEP_GRAY_SWITCH]      = "panel mode switch",
 };
 
 const char *diag_step_name(diag_step_t s)

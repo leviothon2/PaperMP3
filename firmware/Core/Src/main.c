@@ -38,6 +38,7 @@
 #include "../../app/usb_app.h"
 #include "../../app/fuelgauge.h"
 #include "../../app/library.h"
+#include "../../app/artcache.h"
 #include "../../app/fwupdate.h"
 #include "../../app/podcast.h"
 #include "../../app/powerlab.h"
@@ -54,6 +55,10 @@ void Error_Handler(void)
 }
 
 /* Work that must keep running while the e-ink panel is busy.             */
+/* 2.9.1: a cover decode in the library update runs to the end in one
+ * call; the panel keeps delivering the progress bar's scans meanwhile.  */
+static void art_yield(void) { (void)eink_service(); }
+
 static void background_service(void)
 {
     player_poll();
@@ -82,6 +87,7 @@ int main(void)
 
     HAL_Init();                     /* SysTick @ 1 kHz, NVIC grouping     */
     SystemClock_Config();
+    __HAL_RCC_SRAM4_CLK_ENABLE();   /* 2.9.0: .sram4 (gray drive masks)   */
     /* Instruction cache (8 KB, 2-way): most code and vector fetches are
      * served from SRAM-like cache instead of the flash array - faster,
      * and far fewer flash reads during load transients. Retained in
@@ -118,6 +124,10 @@ int main(void)
     }
 
     eink_init();
+    /* 2.9.0: the grayscale planner borrows the library's idle build arena */
+    eink_gray_set_source(library_arena_lend, library_arena_return);
+    library_set_arena_reclaim(eink_gray_reclaim);
+    artcache_set_yield(art_yield);
     /* 2.8.0: no factory-waveform fallback after a fault any more; the
      * reset is logged (crashlog.txt) and a power-lab feature it happened
      * in is quarantined by pl_boot().                                    */

@@ -9,7 +9,9 @@ The player's panel code is a fork of the display driver of **InkBoy** (MIT, [git
 | `drivers/ssd1681_fast/ssd1681_fast.c`, `.h` | display test `components/ssd1681_fast` (InkBoy + `PORT:` changes) | display-test file **minus the OTP reference refreshes and command 0x1A (player 2.8.0)** |
 | `drivers/ssd1681_fast/ssd1681_port_stm32.c`, `ssd1681_port.h` | display test | **identical** |
 | `drivers/ssd1681_fast/ssd1681_vendor_tables.h`, `ssd1681_gray_waveform.h` | InkBoy | **identical** (Waveshare tables, see `THIRD_PARTY_NOTICES.md`) |
-| `drivers/inkboy/fast_display.c`, `.h` | InkBoy `main/fast_display.c` | **dithered drive only**: the grayscale paths are removed and the pulse counters are a static object instead of a heap block. The remaining functions are InkBoy's, line for line |
+| `drivers/inkboy/fast_display.c`, `.h` | InkBoy `main/fast_display.c` (display-test copy) | **2.9.0: both drives.** The pulse counters are a static object instead of a heap block. The grayscale plan lives in memory the caller lends (`fast_display_set_gray_workspace`), not on the heap. No history and no weak W>L buffers (history_mode 0, weak_wl 0). The follow-up masks are in SRAM4. Everything else is InkBoy's, line for line |
+| `drivers/inkboy/gray_plan.c`, `.h`, `gray_config.h`, `gray_adaptive.h`, `game_view.h` | display test `main/` | **identical**, except that `game_view.h` drops the unused fill-screen helpers |
+| `drivers/inkboy/gray_plan_parallel.c`, `.h` | display test (single-core stand-in) | **identical** |
 | `drivers/inkboy/drive_counters.c`, `.h` | display test (InkBoy + edge halo) | halo scratch moved from three static 5 KB planes into the caller's mask buffers; otherwise identical |
 | `drivers/inkboy/display_mode.h` | InkBoy | **identical** |
 | `Core/esp_compat/*` | display test `components/esp_compat` | **identical** |
@@ -20,7 +22,29 @@ The player's panel code is a fork of the display driver of **InkBoy** (MIT, [git
 | `Core/Src/diag.c` NMI handler | display test `components/board/src/diag.c` | same change |
 | `tools/check_safety.py`, `tools/host_test/host_port.c` | display test | paths adapted; fault switches added to the fake panel |
 
-Why grayscale is left out: InkBoy's planner allocates a 104 KB plan and a 120 KB history, plus 10 KB of follow-up masks. The player's static RAM is at 99.7 % with the audio buffers, decoders and library index it already has.
+## Grayscale album art (2.9.0)
+
+Up to 2.8.0 grayscale was left out: InkBoy's planner needs a 104 KB plan, a 120 KB history and 10 KB of follow-up masks, and static RAM was at 99.7 %. 2.9.0 fits it like this:
+
+| Piece | Size | Where |
+|---|---|---|
+| Plan (`gray_plan_t`) | ~104 KB | **Lent** by the library: its 105 KB build arena is idle outside library builds and the art pass. `library_arena_lend()` → `eink_gray_set_source()` |
+| History | 120 KB | **Not used** (history_mode 0). The planner drives with its fixed defaults |
+| Follow-up masks | 10 KB | SRAM4 (`.sram4`, NOLOAD), which was unused |
+| `pulse_level` table | 20 KB | static RAM. Freed by removing playback's JPEG accumulator (57.6 KB) |
+
+**2.9.1:** the art is 136 × 136 (18 mm), so the view is 144 × 138 at (28, 23). A song change with art on screen is a clean (flashing) refresh: covers replacing covers ghosted through a scan burst. The easter egg (developer mode, About) draws a Mandelbrot set through the same view (`gfx_gray_view_fn`).
+
+**Shades.** The planner has four calibrated true shades: black, dark gray, light gray, white. More levels would need new dose calibration on the glass. The art is error-diffused (serpentine Floyd–Steinberg) onto those four, so smooth tones show as a fine mix of the two nearest shades instead of black and white dots. `gfx_gray_view()` builds the packed view: 136 × 132 at (32, 23), the art plus its 1-px frame, with the frame in true light gray.
+
+**Session rules (eink.c).** One session has one drive mode:
+- The **first refresh that shows art** switches to grayscale (one clean refresh). The session then stays grayscale for every screen. Outside the art view the planner drives plain black and white, so menus don't flash.
+- **When the library needs its arena** (rebuild or art pass), `library` calls `eink_gray_reclaim()` first. The session ends, and the next refresh starts a dithered one.
+- **"Art grayscale" off** ends the session the same way and gives the memory back.
+- Ink strength and Edge clean-up apply to the dithered drive only.
+- While a gray burst settles, the cruise clock is held at 160 MHz: the planner walks 40,000 pixels per scan pair.
+
+`tools/host_test/test_eink.c` covers each of these against the fake panel: no memory → stays dithered; switch; binary outside the view; menus in the gray session; reclaim; back to gray; setting off.
 
 ## Rules the front-end keeps (from the display test's DESIGN.md)
 
@@ -48,7 +72,7 @@ Keys, the decoder and USB are serviced between scans. A frame drawn while a burs
 ## Taking a later InkBoy or display-test change
 
 1. `ssd1681_fast.c`, the vendor tables, `drive_counters.c`: diff against the display-test copy and apply the hunks. Keep the two `PORT (player 2.7.0)` blocks.
-2. `fast_display.c`: only `fast_display_full / update / finish / pending / set_dither_pulses` exist here; compare those functions with upstream.
+2. `fast_display.c`: compare `fast_display_full / update / finish / pending / set_dither_pulses` and `gray_update` with upstream. The `gray_plan*` files are copied as they are.
 3. Run `python3 tools/check_safety.py` and `tools/host_test/run.sh`.
 
 ## Things only the board can answer
@@ -56,4 +80,5 @@ Keys, the decoder and USB are serviced between scans. A frame drawn while a burs
 - Whether the fast drive is stable with audio playing (the display test had no audio): watch **About → faults** and `/crashlog.txt`.
 - Whether the register drive is stable in USB modes (2.8.0 uses it there; see rule 5).
 - Ghosting between clean refreshes with real album art, and the best **Full refresh** setting.
+- 2.9.0: how the four gray shades look on this glass without the history, and how long a cover takes to settle (Power lab → **Draw/settle**).
 - Battery cost per song change (the display test's NOW PLAYING TEST measures this per method).

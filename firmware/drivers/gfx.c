@@ -205,6 +205,75 @@ void gfx_blit_gray_dither(int x, int y, int w, int h, const uint8_t *gray)
     }
 }
 
+/* 2.9.0: the grayscale drive's view of a screen region. Packed 2 bpp,
+ * four pixels per byte with the leftmost in the low bits, 0 white .. 3
+ * black - the same numbering as gfx_color_t, so a mapped colour is its
+ * own code. Outside the art: the framebuffer's black/white; the 1-px art
+ * frame: true light gray (dark gray in dark mode); the art: serpentine
+ * Floyd-Steinberg onto the panel's four true shades, so the 8-bit cover
+ * keeps its tones as a mix of neighbouring shades rather than of black
+ * and white.                                                              */
+static inline void pk_put(uint8_t *pk, int stride, int x, int y, unsigned v)
+{
+    uint8_t *b = pk + y * stride + (x >> 2);
+    unsigned sh = (unsigned)(x & 3) * 2u;
+    *b = (uint8_t)((*b & ~(3u << sh)) | (v << sh));
+}
+
+static const uint8_t *s_gv_src;
+static int s_gv_as;
+static uint8_t gv_array(int x, int y) { return s_gv_src[y * s_gv_as + x]; }
+
+void gfx_gray_view(uint8_t *packed, int vx, int vy, int vw, int vh,
+                   int ax, int ay, int as, const uint8_t *gray)
+{
+    s_gv_src = gray;
+    s_gv_as = as;
+    gfx_gray_view_fn(packed, vx, vy, vw, vh, ax, ay, as, gv_array);
+}
+
+void gfx_gray_view_fn(uint8_t *packed, int vx, int vy, int vw, int vh,
+                      int ax, int ay, int as, uint8_t (*px)(int x, int y))
+{
+    const int stride = vw / 4;
+    for (int y = 0; y < vh; y++)
+        for (int x = 0; x < vw; x++) {
+            uint32_t o = (uint32_t)(vy + y) * STRIDE + (uint32_t)((vx + x) >> 3);
+            bool white = bw()[o] & (0x80u >> ((vx + x) & 7));
+            pk_put(packed, stride, x, y, white ? 0u : 3u);
+        }
+    const unsigned frame = map(GFX_LIGHT);
+    for (int i = -1; i <= as; i++) {
+        pk_put(packed, stride, ax - vx + i, ay - vy - 1, frame);
+        pk_put(packed, stride, ax - vx + i, ay - vy + as, frame);
+        pk_put(packed, stride, ax - vx - 1, ay - vy + i, frame);
+        pk_put(packed, stride, ax - vx + as, ay - vy + i, frame);
+    }
+    static int16_t err[2][GFX_GRAY_ART_MAX + 2];
+    memset(err, 0, sizeof err);
+    for (int j = 0; j < as; j++) {
+        int16_t *cur = err[j & 1], *nxt = err[(j & 1) ^ 1];
+        memset(nxt, 0, sizeof err[0]);
+        const bool rtl = j & 1;
+        for (int k = 0; k < as; k++) {
+            const int i = rtl ? as - 1 - k : k;
+            const int d = rtl ? -1 : 1;
+            int v = px(i, j) + cur[i + 1];
+            if (v < 0) v = 0;
+            if (v > 255) v = 255;
+            int q = (v + 42) / 85;                      /* 0 black .. 3 white */
+            int e = v - q * 85;
+            unsigned code = (unsigned)(3 - q);          /* 0 white .. 3 black */
+            if (s_invert) code = 3u - code;
+            pk_put(packed, stride, ax - vx + i, ay - vy + j, code);
+            cur[i + 1 + d] += (int16_t)(e * 7 / 16);
+            nxt[i + 1 - d] += (int16_t)(e * 3 / 16);
+            nxt[i + 1]     += (int16_t)(e * 5 / 16);
+            nxt[i + 1 + d] += (int16_t)(e / 16);
+        }
+    }
+}
+
 /* ---- widgets ----------------------------------------------------------- */
 
 int gfx_battery_fill_px(uint8_t percent)

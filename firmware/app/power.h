@@ -4,8 +4,8 @@
  *          Stop 2 entry/exit and wake-source filtering.
  *
  * Behaviour (V2 hardware):
- *   - The player is always on while music plays (and while USB storage /
- *     USB DAC is active). It never sleeps on its own in those states.
+ *   - The player is always on while music plays (and while USB storage
+ *     is active). It never sleeps on its own in those states.
  *   - After `settings.sleep_timeout` of inactivity (user setting) it:
  *       1. saves the resume state (playlist, track, position) to SD,
  *       2. turns the e-ink completely white (one full refresh),

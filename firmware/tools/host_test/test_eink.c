@@ -6,12 +6,15 @@
  *   mid-burst, system sleep / wake, session renewal at the driver's activation limit, a panel
  *   fault and its recovery (2.8.0: without the factory waveforms), the short booster tail after a
  *   lone update and the power hook (2.8.0-powerlab), and that the OTP-programming command 0x30 is
- *   never sent. */
+ *   never sent. 2.9.0: the grayscale drive for album art - lent workspace, switch at the first
+ *   refresh with a gray view, plain black/white outside the view, reclaim by the lender and the
+ *   way back to the dithered drive. */
 #include "eink.h"
 #include "gfx.h"
 #include "diag.h"
 #include "ssd1681_fast.h"
 #include "drive_counters.h"
+#include "fast_display.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +53,24 @@ static void settle(void)
     while (eink_service() && guard++ < 100) host_now += 1000;
     CHECK(!eink_settling(), "burst never settled");
 }
+
+/* 2.9.0: pixels outside the gray view (x0..x1, y0..y1) must match the framebuffer.               */
+static int mismatches_outside(int x0, int y0, int w, int h)
+{
+    const uint8_t *fb = eink_framebuffer();
+    int bad = 0;
+    for (int i = 0; i < 40000; ++i) {
+        int x = i % 200, y = i / 200;
+        if (x >= x0 && x < x0 + w && y >= y0 && y < y0 + h) continue;
+        int black = !(fb[i / 8] & (0x80 >> (i % 8)));
+        if (host_drive[i] != (black ? 1 : -1)) bad++;
+    }
+    return bad;
+}
+
+static void *g_ws; static int lend_n, give_n; static bool lend_ok = true;
+static void *lend(size_t need) { lend_n++; if (!lend_ok) return NULL; if (!g_ws) g_ws = malloc(need); return g_ws; }
+static void give_back(void) { give_n++; }
 
 static unsigned hook_n;
 static void hook(void) { hook_n++; }
@@ -141,6 +162,63 @@ int main(void)
     host_now += 700000; eink_service();
     CHECK(mismatches() == 0, "tail tests image: %d", mismatches());
     CHECK(eink_stats()->sessions == 1, "sessions %u", (unsigned)eink_stats()->sessions);
+
+    /* ---- 2.9.0: grayscale drive ---------------------------------------------------------- */
+    {
+        static uint8_t pk[136 / 4 * 132];
+        static uint8_t art[130 * 130];
+        for (int y = 0; y < 130; y++) for (int x = 0; x < 130; x++) art[y * 130 + x] = (uint8_t)(x * 2);
+        eink_gray_set_source(lend, give_back);
+        unsigned ses = eink_stats()->sessions;
+        lend_ok = false;
+        eink_gray_enable(true);
+        screen(50);
+        gfx_gray_view(pk, 32, 23, 136, 132, 35, 24, 130, art);
+        eink_gray_view(pk, 32, 23, 136, 132);
+        eink_refresh_partial(); settle();
+        CHECK(!eink_gray_active() && eink_stats()->sessions == ses, "gray without memory must stay dithered");
+        CHECK(mismatches() == 0, "dithered fallback: %d", mismatches());
+        lend_ok = true;
+        unsigned a0 = host_activations;
+        screen(51);
+        gfx_gray_view(pk, 32, 23, 136, 132, 35, 24, 130, art);
+        eink_refresh_partial(); settle();
+        CHECK(eink_gray_active(), "art view did not switch the session to grayscale");
+        CHECK(eink_stats()->sessions == ses + 1, "switch is one clean refresh (%u)", (unsigned)(eink_stats()->sessions - ses));
+        CHECK(mismatches_outside(32, 23, 136, 132) == 0, "gray session outside the art: %d",
+              mismatches_outside(32, 23, 136, 132));
+        int touched = 0;
+        for (int y = 24; y < 154; y++) for (int x = 35; x < 165; x++) touched += host_drive[y * 200 + x] != 0;
+        CHECK(touched > 130 * 130 / 2, "art region not driven (%d)", touched);
+        CHECK(host_activations - a0 < 200, "gray settle took %u scans", host_activations - a0);
+        /* a menu in the gray session: binary everywhere, no flash */
+        eink_gray_view(NULL, 0, 0, 0, 0);
+        screen(52); eink_refresh_partial(); settle();
+        CHECK(eink_gray_active() && eink_stats()->sessions == ses + 1, "menu left the gray session");
+        CHECK(mismatches() == 0, "menu in the gray session: %d", mismatches());
+        /* the library takes its arena back: next refresh is a dithered clean refresh */
+        eink_gray_reclaim();
+        lend_ok = false;                                 /* library busy */
+        CHECK(!eink_gray_active(), "reclaim did not end the gray session");
+        screen(53);
+        gfx_gray_view(pk, 32, 23, 136, 132, 35, 24, 130, art);
+        eink_gray_view(pk, 32, 23, 136, 132);
+        eink_refresh_partial(); settle();
+        CHECK(!eink_gray_active() && eink_stats()->sessions == ses + 2, "after reclaim: dithered session");
+        CHECK(mismatches() == 0, "after reclaim: %d", mismatches());
+        /* lender free again: back to gray; then the setting off gives the memory back */
+        lend_ok = true;
+        screen(54); gfx_gray_view(pk, 32, 23, 136, 132, 35, 24, 130, art);
+        eink_refresh_partial(); settle();
+        CHECK(eink_gray_active(), "gray did not come back");
+        int g0 = give_n;
+        eink_gray_enable(false);
+        CHECK(!eink_gray_active() && give_n == g0 + 1, "setting off: memory not given back");
+        eink_gray_view(NULL, 0, 0, 0, 0);
+        screen(55); eink_refresh_partial(); settle();
+        CHECK(mismatches() == 0, "after gray off: %d", mismatches());
+        CHECK(!eink_failed(), "gray tests faulted");
+    }
 
     /* system sleep: white, off; wake: the first refresh starts a new session (clean refresh) */
     gfx_clear(GFX_WHITE); eink_refresh_full();

@@ -60,9 +60,14 @@ void eink_set_spi_fast(bool on) { (void)on; }
 bool eink_clean_due(void) { return false; }
 bool eink_failed(void) { return false; }
 const eink_stats_t *eink_stats(void) { static eink_stats_t s = { 412, 388, 21, 1840, 0, 3 }; return &s; }
+/* 2.9.0 grayscale: the screenshots show the gray view as the panel's four true shades */
+static const uint8_t *g_pk; static int g_x, g_y, g_w, g_h; static bool g_on = true;
+void eink_gray_view(const uint8_t *p, uint8_t x, uint8_t y, uint8_t w, uint8_t h) { g_pk = p; g_x = x; g_y = y; g_w = w; g_h = h; }
+void eink_gray_enable(bool on) { g_on = on; }
+bool eink_gray_active(void) { return g_on; }   /* the session stays gray once art was shown */
 
 /* ---- settings mock ---- */
-static settings_t cfg = { .volume = 40, .anim_speed = 1, .album_art = true, .sleep_timeout = 2,
+static settings_t cfg = { .volume = 40, .anim_speed = 1, .album_art = true, .art_gray = true, .sleep_timeout = 2,
     .charge_ma = 350, .gapless = true, .batt_mah = 700, .ink = 8, .spi_fast = true, .hp_detect = true,
     .pod_speed = 1, .timer_min = 20, .timer_fade_s = 30, .sw1_double = true, .long_ms = 700,
     .sd_clock_div = 2, .sd_4bit = true, .lab_mask = PL_MASK_DEFAULT, .pl_pause = 1, .pl_progress = 2,
@@ -148,6 +153,18 @@ bool library_album_az(uint32_t p, uint32_t *a) { *a = p; return p < N(k_albums);
 bool library_song_az(uint32_t p, uint32_t *t) { *t = p; return p < N(k_songs); }
 bool library_track(uint32_t i, lib_track_t *o) { memset(o, 0, sizeof *o); snprintf(o->title, sizeof o->title, "%s", k_songs[i % N(k_songs)]); o->trackno = (uint16_t)(i % 8 + 1); return true; }
 bool library_title_for_path(const char *p, char *t, uint32_t l) { (void)p; (void)t; (void)l; return false; }
+static bool m_lib_wants, m_lib_busy, m_lib_excl; static int m_park, m_unpark; static uint32_t m_chord;
+bool library_busy(void) { return m_lib_busy; }
+bool library_wants_exclusive(void) { return m_lib_wants && !m_lib_excl; }
+void library_exclusive(bool on) { m_lib_excl = on; }
+void library_build_info(lib_build_info_t *b) { b->phase = LIB_PHASE_ART; b->done = 34; b->total = 120; b->skipped = 1; }
+void player_park(void) { m_park++; }
+void player_unpark(void) { m_unpark++; }
+uint32_t buttons_nav_chord_ms(void) { return m_chord; }
+
+void library_art_recheck(void) {}
+#include "artcache.h"
+const artcache_stats_t *artcache_stats(void) { static artcache_stats_t s = { 212, 3, 0, 840, 9 }; return &s; }
 
 static const char *k_lists[] = { "Evening", "Focus", "Gym", "Road trip" };
 uint32_t playlist_enumerate(playlist_desc_t *o, uint32_t max) { uint32_t n = 0; for (; n < N(k_lists) && n < max; n++) { snprintf(o[n].name, PL_NAME_MAX, "%s", k_lists[n]); snprintf(o[n].file, PL_NAME_MAX, "%s.m3u", k_lists[n]); } return n; }
@@ -226,6 +243,8 @@ void player_volume_delta(int8_t d) { int v = cfg.volume + d; cfg.volume = (uint8
 player_state_t player_state(void) { return p_state; }
 const track_tags_t *player_tags(void) { return &p_tags; }
 const uint8_t *player_art(void) { return p_has_art ? p_art : NULL; }
+const player_timing_t *player_timing(void) { static player_timing_t t = { 1, 6, 9, 31 }; return &t; }
+bool player_reload_art(void) { return false; }
 uint32_t player_pos_ms(void) { return p_pos; }
 uint32_t player_len_ms(void) { return p_len; }
 const char *player_playlist_file(void) { return p_list; }
@@ -254,7 +273,7 @@ uint8_t player_timer_minutes(void) { return p_timer; }
 /* ---- the rest ---- */
 static usb_state_t usb = USB_OFF;
 usb_state_t usb_app_state(void) { return usb; }
-bool usb_app_busy(void) { return usb == USB_MSC || usb == USB_DAC; }
+bool usb_app_busy(void) { return usb == USB_MSC; }
 bool usb_app_storage_owned(void) { return usb == USB_MSC; }
 const char *power_timeout_label(uint8_t i) { static const char *k[] = { "2 min", "5 min", "10 min", "30 min", "1 hour", "never" }; return k[i < 6 ? i : 2]; }
 void fuelgauge_enable(bool on, uint16_t mah) { (void)on; (void)mah; }
@@ -298,7 +317,14 @@ static void shot_now(const char *name)
     char path[160];
     snprintf(path, sizeof path, "out/%02d_%s.raw", ++shot_n, name);
     FILE *f = fopen(path, "wb");
-    for (int i = 0; i < 40000; i++) fputc((fb[i / 8] & (0x80 >> (i % 8))) ? 255 : 0, f);
+    for (int i = 0; i < 40000; i++) {
+        int x = i % 200, y = i / 200, v = (fb[i / 8] & (0x80 >> (i % 8))) ? 255 : 0;
+        if (g_on && g_pk && x >= g_x && x < g_x + g_w && y >= g_y && y < g_y + g_h) {
+            int k = (y - g_y) * (g_w / 4) + (x - g_x) / 4;
+            v = 255 - 85 * ((g_pk[k] >> (2 * ((x - g_x) & 3))) & 3);
+        }
+        fputc(v, f);
+    }
     fclose(f);
 }
 static void shot(const char *name) { poll(); shot_now(name); }
@@ -430,21 +456,40 @@ int main(void)
     BACK(); shot("now_playing_podcast_speed");
     BACK(); BACK(); player_stop(); poll();
 
-    /* device settings: every page */
+    /* device settings: every page (2.9.1: developer rows hidden) */
     for (int i = 0; i < 20; i++) key(BTN_SW2, BTN_EV_REPEAT);
     SEL();                                     shot("device_settings_1");
     /* cursor starts on the first item, not on the DISPLAY header */
     SEL(); CHECK(cfg.highlight == HL_BOLD, "first selectable row is Highlight"); cfg.highlight = HL_INVERT;
     int page = 1; char nm[40];
-    for (int i = 0; i < 28; i++) {             /* 29 items: ends on About */
+    for (int i = 0; i < 21; i++) {             /* 22 items: ends on About */
         DOWN();
-        if (i == 5 || i == 9 || i == 13 || i == 17 || i == 22) { snprintf(nm, sizeof nm, "device_settings_%d", ++page); shot(nm); }
+        if (i == 5 || i == 10 || i == 15) { snprintf(nm, sizeof nm, "device_settings_%d", ++page); shot(nm); }
     }
     shot("device_settings_last");
+    UP(); UP(); SEL();                         /* About, Firmware, Rebuild library */
+    CHECK(m_lib_wants == false && title_is("Device settings"), "Rebuild library row (no Power lab above About)");
+    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);
     SEL();                                     shot("about");
-    BACK(); DOWN();                            /* wraps to Highlight */
+    CHECK(title_is("About"), "About is the last row without developer mode");
+    /* 2.9.1: developer mode = hold skip + back 3 s (Android style toasts) */
+    m_chord = 1200; poll();                    shot("developer_countdown");
+    CHECK(!cfg.dev_mode, "developer mode too early");
+    m_chord = 3000; poll();                    shot("developer_on");
+    CHECK(cfg.dev_mode, "3 s hold did not enable developer mode");
+    m_chord = 0; poll();
+    m_chord = 1000; poll();                    shot("developer_already");
+    m_chord = 3200; poll();                    shot("easter_egg");
+    CHECK(title_is("Inkblot"), "3 s hold in developer mode on About: easter egg");
+    m_chord = 0; poll();
+    DOWN();                                    shot("easter_egg_zoom");
+    BACK(); CHECK(title_is("About"), "back from the egg");
+    BACK(); DOWN(); DOWN();                    /* About, Developer mode, wraps to Highlight */
     SEL(); CHECK(cfg.highlight == HL_BOLD, "settings wrap skips the header row"); cfg.highlight = HL_INVERT;
-    downs(5); SEL();                           shot("ink_strength");   /* 2.8.0: no Display drive row */
+    downs(4); SEL();                           /* 2.9.0: Art grayscale */
+    CHECK(!cfg.art_gray && !g_on, "Art grayscale row toggles the gray drive");
+    SEL(); CHECK(cfg.art_gray && g_on, "Art grayscale toggles back");
+    downs(2); SEL();                           shot("ink_strength");   /* developer row */
     BACK();
     /* 2.8.0: Playback > Headphones (HV_EN) */
     downs(6); SEL();                           /* from Ink: Halo, EQ, Gapless, Repeat, HP detect, Headphones */
@@ -452,9 +497,10 @@ int main(void)
     shot("device_settings_headphones_highz");
     SEL(); CHECK(!cfg.hp_highz, "Headphones row toggles back");
     now_ms += 5000; poll();                    /* let the toast go */
-    /* 2.8.0: System > Power lab */
-    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);       /* About (last)      */
-    UP(); UP(); SEL();                         /* Firmware, Power lab                    */
+    /* 2.8.0: System > Power lab (developer) */
+    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);       /* Developer mode (last) */
+    shot("device_settings_developer");
+    UP(); UP(); UP(); SEL();                   /* About, Firmware, Power lab             */
     CHECK(title_is("Power lab"), "Power lab opens from System");
     shot("powerlab_1");
     uint16_t m0 = cfg.lab_mask;
@@ -467,14 +513,40 @@ int main(void)
     shot("powerlab_2");
     for (int i = 0; i < 9; i++) DOWN();
     shot("powerlab_3");
-    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);
+    for (int i = 0; i < 9; i++) DOWN();
+    shot("powerlab_4");
+    for (int i = 0; i < 60; i++) key(BTN_SW2, BTN_EV_REPEAT);
     shot("powerlab_last");
     BACK(); CHECK(title_is("Device settings"), "back from Power lab");
+    /* developer mode off from its own row: Power lab hidden again */
+    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);
+    SEL(); CHECK(!cfg.dev_mode, "Developer mode row turns it off");
+    now_ms += 5000; poll();
+    for (int i = 0; i < 40; i++) key(BTN_SW2, BTN_EV_REPEAT);
+    SEL(); CHECK(title_is("About"), "developer rows still shown after turning it off");
     BACK();
+    BACK();
+
+    /* 2.9.1: library update screen - appears by itself, keys do nothing, playback parked */
+    m_lib_wants = m_lib_busy = true; poll();   shot("library_update");
+    CHECK(title_is("Library") && m_park == 1, "update screen / park");
+    SEL(); BACK(); key(BTN_SW1, BTN_EV_LONG); key(BTN_SW5, BTN_EV_SHORT);
+    CHECK(title_is("Library") && cfg.volume == 40, "keys must do nothing on the update screen");
+    usb = USB_PROMPT; ui_show_usb_prompt(); poll();
+    CHECK(title_is("Library"), "USB prompt must wait for the update");
+    m_lib_wants = m_lib_busy = false; poll();
+    CHECK(m_unpark == 1 && !m_lib_excl, "unpark / exclusive released");
+    shot("after_library_update");
+    now_ms += 5000; poll();
+    CHECK(title_is("USB connected"), "deferred USB prompt after the update");
+    usb = USB_OFF; ui_close_usb_prompt(); ui_usb_mode_changed(); poll();
+    now_ms += 5000; poll();
 
     /* usb */
     usb = USB_PROMPT; ui_show_usb_prompt();    shot("usb_prompt");
-    usb = USB_DAC; ui_usb_mode_changed();      shot("usb_dac");
+    DOWN(); CHECK(title_is("USB connected"), "prompt: 2 rows");
+    SEL();  CHECK(ui_usb_choice() == UI_USB_CHARGE, "second row is Charge only (no USB DAC)");
+    usb = USB_MSC; ui_usb_mode_changed();      shot("usb_storage");
     usb = USB_OFF; ui_usb_mode_changed(); poll();
 
     printf("%d screens, %u full + %u partial refreshes\n", shot_n, n_full, n_partial);

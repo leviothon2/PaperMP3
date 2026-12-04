@@ -15,11 +15,19 @@
  * The build runs a slice at a time from the main loop (playback and the
  * UI keep running) and is skipped when the scan's signature (path list)
  * matches the stored index. Limits: 4096 songs, 1024 artists, 1536 albums.
+ *
+ * 2.9.0: /.eplayer is hidden, and once the index is READY an art pass
+ * decodes each album's cover into /.eplayer/art/ (app/artcache.h).
+ * 2.9.1: both run in a full-screen "Updating library" mode the user can't
+ * leave (ui.c), so the decoders can use the memory playback would.
+ * Outside builds and that pass the 105 KB build arena is lent to the
+ * panel's grayscale planner.
  */
 #ifndef LIBRARY_H
 #define LIBRARY_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define LIB_NAME_MAX 56
@@ -64,6 +72,23 @@ bool        library_ready(void);
 uint8_t     library_progress(void);      /* 0..100 while building        */
 uint32_t    library_sig(void);           /* identifies this index        */
 bool        library_truncated(void);     /* hit a limit                  */
+
+bool        library_busy(void);          /* build or art pass running    */
+/* 2.9.1: a build / art pass runs only while the UI holds the "Updating
+ * library" screen (playback parked, heap free). library_wants_exclusive()
+ * = work is waiting for it; library_exclusive(true) lets it run.        */
+bool        library_wants_exclusive(void);
+void        library_exclusive(bool on);
+enum { LIB_PHASE_CHECK, LIB_PHASE_SONGS, LIB_PHASE_INDEX, LIB_PHASE_ART };
+typedef struct { uint8_t phase; uint32_t done, total, skipped; } lib_build_info_t;
+void        library_build_info(lib_build_info_t *b);
+void        library_art_recheck(void);   /* album art switched back on   */
+
+/* 2.9.0: lend the idle build arena (NULL if busy or too small). Before the
+ * library needs it again, the reclaim callback is called.               */
+void *library_arena_lend(size_t need);
+void  library_arena_return(void);
+void  library_set_arena_reclaim(void (*cb)(void));
 
 uint32_t library_track_count(void);
 uint32_t library_artist_count(void);
