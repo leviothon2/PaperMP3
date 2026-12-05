@@ -1,5 +1,5 @@
 # PaperMP3
-Low-power e-ink (ipod like) MP3 player with an STM32U575, CS43131 hi-fi DAC, swappable battery, SD card and 35 hours of battery life. This project has also been uploaded to JLCspark2026 and still waiting for approval. https://oshwlab.com/p19lgod/project_dcujfckz (dead link)
+Low-power e-ink (ipod like) MP3 player with an STM32U575, CS43131 hi-fi DAC, swappable battery, SD card and 35 hours of battery life. This project has also been uploaded to JLCspark2026 and still waiting for approval. https://oshwlab.com/p19lgod/project_dcujfckz
 # Project introduction
 A compact, low-power portable E-INK music player built around a "hi-fi" DAC. It is designed for long battery life (aprox 35 hours of playtime), clean audio and an ultra low power display that stays readable. It runs on a user-replaceable camera battery, so a spare battery can be swapped in and a worn one replaced without tools. 
 
