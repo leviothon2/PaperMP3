@@ -16,12 +16,9 @@
 #include "dr_mp3.h"
 #define DR_FLAC_IMPLEMENTATION
 #include "dr_flac.h"
-#define DR_WAV_IMPLEMENTATION
-#include "dr_wav.h"
 
 #include "aacdec.h"                 /* Helix AAC                          */
-#define MINIMP4_IMPLEMENTATION
-#include "minimp4.h"
+#include "mp4idx.h"                 /* 3.0.0: M4A index read from the card */
 #include "opus.h"
 #include "ogg_min.h"
 
@@ -76,26 +73,37 @@ static drflac_bool32 flac_seek(void *user, int off, drflac_seek_origin origin)
 static drflac_bool32 flac_tell(void *user, drflac_int64 *cur)
 { (void)user; *cur = (drflac_int64)f_tell(&s_fil); return 1; }
 
-static drwav_bool32 wav_seek(void *user, int off, drwav_seek_origin origin)
-{ (void)user; return (drwav_bool32)file_seek(off, (int)origin); }
-static drwav_bool32 wav_tell(void *user, drwav_int64 *cur)
-{ (void)user; *cur = (drwav_int64)f_tell(&s_fil); return 1; }
 
-_Static_assert(DRMP3_SEEK_CUR == 1 && DRFLAC_SEEK_CUR == 1 && DRWAV_SEEK_CUR == 1,
+_Static_assert(DRMP3_SEEK_CUR == 1 && DRFLAC_SEEK_CUR == 1,
                "dr_libs seek-origin layout changed");
 
 /* ---- backend state ------------------------------------------------------- */
 
-/* AAC frame feeding */
+/* 3.0.0: a small RIFF/WAVE reader in place of dr_wav (20 KB of flash).
+ * PCM 8/16/24/32-bit, IEEE float 32/64, WAVE_FORMAT_EXTENSIBLE with a PCM
+ * or float sub-format; any channel count (the first two are played).
+ * ADPCM, mu-law and A-law are not supported - the library check lists
+ * such files as "Unsupported codec".                                    */
+typedef struct {
+    uint64_t data_off, data_size;   /* bytes                              */
+    uint64_t frames, pos;           /* PCM frames                         */
+    uint16_t block, ch, bits;
+    bool     is_float;
+} wav_state_t;
+
+/* AAC frame feeding. 3.0.0: the M4A frame tables are no longer copied
+ * into the heap by minimp4 - mp4idx reads them from the card through
+ * ~1.7 KB of caches that live here, in the decoder union.               */
 typedef struct {
     HAACDecoder hdec;
     uint8_t     inbuf[2048];        /* >= max ADTS/raw AAC frame          */
     int         in_fill;
     /* m4a only: */
     bool        is_m4a;
-    MP4D_demux_t mp4;
-    unsigned    track, sample_idx, sample_count;
-    int16_t     pcmbuf[2048];       /* one AAC frame: 1024 x 2ch          */
+    mp4idx_t    idx;
+    /* One AAC frame: 1024 x 2ch, or 2048 x 2ch with HE-AAC (SBR doubles
+     * the output). 2.x had 2048 here, so stereo HE-AAC overran it.      */
+    int16_t     pcmbuf[4096];
     int         pcm_avail, pcm_pos;
 } aac_state_t;
 
@@ -115,12 +123,26 @@ typedef struct {
 static union {
     drmp3        mp3;
     drflac      *flac;
-    drwav        wav;
+    wav_state_t  wav;
     aac_state_t  aac;
     opus_state_t opus;
 } u;
 
 static uint64_t s_frames_out;        /* decoded frames, for dec_tell_ms   */
+
+/* 3.0.0: one scratch buffer for every codec's read path (2.x had three:
+ * MP3 9 KB, FLAC 8 KB, WAV 8 KB, plus 2 KB for M4A seeks). Only one
+ * decoder runs at a time.                                               */
+static union {
+    float        f[1152 * 2];
+    int32_t      i[1152 * 2];
+    drflac_int32 fl[1152 * 2];
+    uint8_t      b[1152 * 2 * 4];
+} s_scratch;
+
+static const char *s_err = "";       /* why the last dec_open failed      */
+static bool        s_probe;          /* dec_probe(): skip slow scans      */
+static bool        s_he;             /* last open was HE-AAC (SBR)        */
 
 /* Gapless trimming for M4A (2.6.0). MP3 is trimmed inside dr_mp3 (LAME
  * header delay/padding). For AAC in MP4 the encoder priming and the
@@ -171,17 +193,6 @@ static inline int32_t f32_to_s32(float v)
     if (v >=  2147483520.0f) return 0x7FFFFF80;
     if (v <= -2147483648.0f) return (int32_t)0x80000000;
     return (int32_t)lrintf(v);
-}
-
-/* ---- MP4 demux read callback (minimp4) ------------------------------------- */
-
-static int mp4_read_cb(int64_t offset, void *buf, size_t size, void *token)
-{
-    (void)token;
-    UINT br;
-    if (f_lseek(&s_fil, (FSIZE_t)offset) != FR_OK) return 1;
-    if (f_read(&s_fil, buf, (UINT)size, &br) != FR_OK || br != size) return 1;
-    return 0;
 }
 
 /* ---- MP4 gapless info ----------------------------------------------------- */
@@ -291,7 +302,7 @@ static void mp4_gapless_info(unsigned trk, uint32_t out_rate)
                 if (rd_abs(e0, eh, 20) && eh[0] == 0 && be32p(eh + 4) >= 1) {
                     uint32_t seg = be32p(eh + 8);
                     int32_t  mt  = (int32_t)be32p(eh + 12);
-                    uint32_t media_ts = u.aac.mp4.track[trk].timescale;
+                    uint32_t media_ts = u.aac.idx.timescale;
                     if (mt > 0 && media_ts) {
                         uint64_t d = (uint64_t)mt * out_rate / media_ts;
                         if (d < 20000) s_trim_delay = (uint32_t)d;
@@ -306,6 +317,98 @@ static void mp4_gapless_info(unsigned trk, uint32_t out_rate)
     }
 }
 
+/* ---- WAV ------------------------------------------------------------------ */
+
+static uint16_t le16p(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t le32p(const uint8_t *p)
+{ return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+
+static bool wav_open(void)
+{
+    wav_state_t *w = &u.wav;
+    uint8_t h[40];
+    memset(w, 0, sizeof *w);
+    if (!rd_abs(0, h, 12) || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return false;
+    uint64_t pos = 12, end = f_size(&s_fil);
+    uint32_t rate = 0;
+    uint16_t tag = 0;
+    bool have_fmt = false;
+    while (pos + 8 <= end) {
+        if (!rd_abs(pos, h, 8)) return false;
+        uint32_t sz = le32p(h + 4);
+        if (!memcmp(h, "fmt ", 4)) {
+            uint32_t n = sz < sizeof h ? sz : sizeof h;
+            if (n < 16 || !rd_abs(pos + 8, h, n)) return false;
+            tag = le16p(h);
+            w->ch = le16p(h + 2);
+            rate = le32p(h + 4);
+            w->block = le16p(h + 12);
+            w->bits = le16p(h + 14);
+            if (tag == 0xFFFE && n >= 26) tag = le16p(h + 24);   /* sub-format */
+            have_fmt = true;
+        } else if (!memcmp(h, "data", 4)) {
+            w->data_off = pos + 8;
+            w->data_size = (sz == 0xFFFFFFFFu || pos + 8 + sz > end) ? end - pos - 8 : sz;
+            break;
+        }
+        pos += 8ull + sz + (sz & 1u);                 /* chunks are padded */
+    }
+    if (!have_fmt || !w->data_off || !w->ch || !rate) return false;
+    w->is_float = (tag == 3);
+    if (tag == 1) {
+        if (w->bits != 8 && w->bits != 16 && w->bits != 24 && w->bits != 32) return false;
+    } else if (tag == 3) {
+        if (w->bits != 32 && w->bits != 64) return false;
+    } else {
+        return false;                                 /* ADPCM, mu/A-law  */
+    }
+    if (w->block != w->ch * (w->bits / 8u) || w->block > 64) return false;
+    w->frames = w->data_size / w->block;
+    s_info.sample_rate = rate;
+    s_info.channels = (uint8_t)(w->ch > 2 ? 2 : w->ch);
+    s_info.duration_ms = (uint32_t)(w->frames * 1000u / rate);
+    return f_lseek(&s_fil, (FSIZE_t)w->data_off) == FR_OK;
+}
+
+static int32_t wav_sample(const uint8_t *p, const wav_state_t *w)
+{
+    if (w->is_float) {
+        if (w->bits == 32) { float f; memcpy(&f, p, 4); return f32_to_s32(f); }
+        double d; memcpy(&d, p, 8); return f32_to_s32((float)d);
+    }
+    switch (w->bits) {
+    case 8:  return (int32_t)((uint32_t)(p[0] ^ 0x80u) << 24);
+    case 16: return (int32_t)((uint32_t)le16p(p) << 16);
+    case 24: return (int32_t)(((uint32_t)p[0] << 8) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 24));
+    default: return (int32_t)le32p(p);
+    }
+}
+
+static uint32_t wav_read(int32_t *pcm, uint32_t max_frames)
+{
+    wav_state_t *w = &u.wav;
+    uint32_t n = 0;
+    while (n < max_frames && w->pos < w->frames) {
+        uint32_t want = max_frames - n, cap = (uint32_t)sizeof s_scratch.b / w->block;
+        if (want > cap) want = cap;
+        if (want > w->frames - w->pos) want = (uint32_t)(w->frames - w->pos);
+        UINT br = 0;
+        if (f_read(&s_fil, s_scratch.b, want * w->block, &br) != FR_OK) break;
+        uint32_t got = br / w->block;
+        if (!got) break;
+        uint32_t bps = w->bits / 8u;
+        for (uint32_t i = 0; i < got; i++) {
+            const uint8_t *f = s_scratch.b + i * w->block;
+            int32_t l = wav_sample(f, w);
+            pcm[(n + i) * 2]     = l;
+            pcm[(n + i) * 2 + 1] = w->ch >= 2 ? wav_sample(f + bps, w) : l;
+        }
+        n += got;
+        w->pos += got;
+    }
+    return n;
+}
+
 /* ---- open ------------------------------------------------------------------- */
 
 bool dec_open(const char *path, dec_info_t *info)
@@ -316,21 +419,23 @@ bool dec_open(const char *path, dec_info_t *info)
     s_trim_total = 0;
     s_abs_frame  = 0;
 
+    s_err = "Unsupported file";
+    s_he = false;
     s_info.format = dec_format_from_path(path);
     if (s_info.format == DEC_FMT_UNKNOWN || s_info.format == DEC_FMT_DSD)
         return false;                       /* DSD goes through dsd.c     */
 
-    if (f_open(&s_fil, path, FA_READ) != FR_OK) return false;
+    if (f_open(&s_fil, path, FA_READ) != FR_OK) { s_err = "Can't open file"; return false; }
     s_fil_open = true;
 
     switch (s_info.format) {
     case DEC_FMT_MP3: {
         if (!drmp3_init(&u.mp3, (drmp3_read_proc)file_read, mp3_seek,
                         mp3_tell, NULL, NULL, NULL))
-            goto fail;
+            { s_err = "Damaged MP3"; goto fail; }
         s_info.sample_rate = u.mp3.sampleRate;
         s_info.channels    = (uint8_t)u.mp3.channels;
-        drmp3_uint64 nf = drmp3_get_pcm_frame_count(&u.mp3);
+        drmp3_uint64 nf = s_probe ? 0 : drmp3_get_pcm_frame_count(&u.mp3);
         if (nf && u.mp3.sampleRate)
             s_info.duration_ms = (uint32_t)(nf * 1000u / u.mp3.sampleRate);
         break;
@@ -338,7 +443,7 @@ bool dec_open(const char *path, dec_info_t *info)
     case DEC_FMT_FLAC:
         u.flac = drflac_open((drflac_read_proc)file_read, flac_seek,
                              flac_tell, NULL, NULL);
-        if (!u.flac) goto fail;
+        if (!u.flac) { s_err = "Damaged FLAC or too big for memory"; goto fail; }
         s_info.sample_rate = u.flac->sampleRate;
         s_info.channels    = u.flac->channels;
         if (u.flac->totalPCMFrameCount)
@@ -347,66 +452,63 @@ bool dec_open(const char *path, dec_info_t *info)
         break;
 
     case DEC_FMT_WAV:
-        if (!drwav_init(&u.wav, (drwav_read_proc)file_read, wav_seek,
-                        wav_tell, NULL, NULL))
-            goto fail;
-        s_info.sample_rate = u.wav.sampleRate;
-        s_info.channels    = (uint8_t)u.wav.channels;
-        if (u.wav.totalPCMFrameCount)
-            s_info.duration_ms = (uint32_t)(u.wav.totalPCMFrameCount *
-                                            1000u / u.wav.sampleRate);
+        if (!wav_open()) { s_err = "Unsupported WAV"; goto fail; }
         break;
 
     case DEC_FMT_M4A: {
         memset(&u.aac, 0, sizeof u.aac);
         u.aac.is_m4a = true;
-        FSIZE_t fsize = f_size(&s_fil);
-        if (!MP4D_open(&u.aac.mp4, mp4_read_cb, NULL, (int64_t)fsize))
-            goto fail;
-        /* pick the first AAC audio track                                */
-        int trk = -1;
-        for (unsigned t = 0; t < u.aac.mp4.track_count; t++)
-            if (u.aac.mp4.track[t].handler_type == MP4D_HANDLER_TYPE_SOUN)
-                { trk = (int)t; break; }
-        if (trk < 0) goto fail;
-        u.aac.track        = (unsigned)trk;
-        u.aac.sample_count = u.aac.mp4.track[trk].sample_count;
+        mp4_err_t me = mp4idx_open(&u.aac.idx, path);
+        if (me != MP4_OK) { s_err = mp4idx_err_text(me); goto fail; }
+        mp4idx_t *x = &u.aac.idx;
         u.aac.hdec = AACInitDecoder();
-        if (!u.aac.hdec) goto fail;
+        if (!u.aac.hdec) { s_err = "Out of memory"; goto fail; }
         /* Configure raw-block decoding from the DSI (AudioSpecificConfig:
          * 5 bit object type, 4 bit rate index, 4 bit channel config). The
          * DSI carries the *core* rate - for HE-AAC the stsd rate may
          * already be the doubled SBR rate.                               */
         static const int k_aac_rates[13] = { 96000, 88200, 64000, 48000,
             44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
-        const MP4D_track_t *tr = &u.aac.mp4.track[trk];
         AACFrameInfo fi = { 0 };
-        fi.sampRateCore = (int)tr->SampleDescription.audio.samplerate_hz;
-        fi.nChans       = (int)tr->SampleDescription.audio.channelcount;
+        fi.sampRateCore = (int)x->samplerate;
+        fi.nChans       = x->channels ? (int)x->channels : 2;
         fi.profile      = AAC_PROFILE_LC;
         fi.bitsPerSample = 16;
-        if (tr->dsi && tr->dsi_bytes >= 2) {
-            unsigned idx = ((tr->dsi[0] & 0x07u) << 1) | (tr->dsi[1] >> 7);
-            unsigned chc = (tr->dsi[1] >> 3) & 0x0Fu;
+        if (x->dsi_len >= 2) {
+            unsigned idx = ((x->dsi[0] & 0x07u) << 1) | (x->dsi[1] >> 7);
+            unsigned chc = (x->dsi[1] >> 3) & 0x0Fu;
             if (idx < 13) fi.sampRateCore = k_aac_rates[idx];
             if (chc >= 1 && chc <= 2) fi.nChans = (int)chc;
         }
-        if (AACSetRawBlockParams(u.aac.hdec, 0, &fi) != 0) goto fail;
-        s_info.sample_rate =
-            u.aac.mp4.track[trk].SampleDescription.audio.samplerate_hz;
-        s_info.channels =
-            (uint8_t)u.aac.mp4.track[trk].SampleDescription.audio.channelcount;
+        /* 3.0.0: the ~50 KB SBR state only for HE-AAC. Explicit HE-AAC
+         * (object type 5 / 29) is known from the DSI; implicit HE-AAC is
+         * found by the first frame (below).                              */
+        bool he = (x->aot == 5 || x->aot == 29);
+        if (he && AACEnableSBR(u.aac.hdec) != 0) { s_err = "Out of memory"; goto fail; }
+        if (AACSetRawBlockParams(u.aac.hdec, 0, &fi) != 0) { s_err = "Not AAC"; goto fail; }
+        s_info.sample_rate = x->samplerate;
+        s_info.channels    = (uint8_t)fi.nChans;
         /* 2.6.0: decode the first frame now so the reported rate is the
          * real output rate (HE-AAC/SBR doubles the stsd/core rate); its
          * PCM stays buffered for the first dec_read().                   */
-        if (!aac_next_frame()) goto fail;
-        if (u.aac.mp4.track[trk].timescale)
-            s_info.duration_ms = (uint32_t)((uint64_t)
-                u.aac.mp4.track[trk].duration_lo * 1000u /
-                u.aac.mp4.track[trk].timescale);
-        mp4_gapless_info(u.aac.track, s_info.sample_rate);
-        if (s_trim_total && s_info.sample_rate)
-            s_info.duration_ms = (uint32_t)(s_trim_total * 1000u / s_info.sample_rate);
+        if (!aac_next_frame()) { s_err = "No audio frames"; goto fail; }
+        if (!he && AACSBRSeen(u.aac.hdec)) {
+            /* Implicit HE-AAC: SBR data in an AAC-LC stream. Allocate the
+             * SBR state and decode the first frame again with it.        */
+            if (AACEnableSBR(u.aac.hdec) == 0) {
+                AACFlushCodec(u.aac.hdec);
+                u.aac.pcm_avail = u.aac.pcm_pos = 0;
+                if (!mp4idx_seek(x, 0) || !aac_next_frame()) { s_err = "No audio frames"; goto fail; }
+            }
+        }
+        s_he = he || AACSBRSeen(u.aac.hdec);
+        if (x->timescale)
+            s_info.duration_ms = (uint32_t)(x->duration * 1000u / x->timescale);
+        if (!s_probe) {
+            mp4_gapless_info(x->trak_no, s_info.sample_rate);
+            if (s_trim_total && s_info.sample_rate)
+                s_info.duration_ms = (uint32_t)(s_trim_total * 1000u / s_info.sample_rate);
+        }
         break;
     }
     case DEC_FMT_AAC:                       /* raw ADTS stream            */
@@ -418,11 +520,12 @@ bool dec_open(const char *path, dec_info_t *info)
          * 48 kHz ADTS file played ~9 % slow. The decoded PCM stays in
          * pcmbuf and is the first thing dec_read() returns.              */
         s_info.channels = 2;
-        if (!aac_next_frame()) goto fail;
+        if (!aac_next_frame()) { s_err = "Damaged AAC"; goto fail; }
         break;
 
     case DEC_FMT_OPUS: {
         memset(&u.opus, 0, sizeof u.opus);
+        s_err = "Damaged Opus";
         if (!ogg_min_open(&u.opus.ogg, file_read, NULL)) goto fail;
         /* OpusHead: channel count @9, preskip @10-11 (LE)               */
         const uint8_t *head; uint32_t head_len;
@@ -464,17 +567,13 @@ static bool aac_next_frame(void)
     for (int tries = 0; tries < 1024; tries++) {
         /* refill the compressed buffer                                   */
         if (u.aac.is_m4a) {
-            if (u.aac.sample_idx >= u.aac.sample_count) return false;
-            unsigned sz = 0, dur = 0;
-            MP4D_file_offset_t off = MP4D_frame_offset(&u.aac.mp4,
-                u.aac.track, u.aac.sample_idx, &sz, NULL, &dur);
-            if (!off || sz > sizeof u.aac.inbuf) return false;
+            uint64_t off;
+            uint32_t sz;
+            if (!mp4idx_next(&u.aac.idx, &off, &sz) || sz > sizeof u.aac.inbuf) return false;
             UINT br;
-            f_lseek(&s_fil, (FSIZE_t)off);
-            f_read(&s_fil, u.aac.inbuf, sz, &br);
-            if (br != sz) return false;
+            if (f_lseek(&s_fil, (FSIZE_t)off) != FR_OK) return false;
+            if (f_read(&s_fil, u.aac.inbuf, sz, &br) != FR_OK || br != sz) return false;
             u.aac.in_fill = (int)sz;
-            u.aac.sample_idx++;
         } else {
             /* ADTS: keep the buffer topped up, let Helix find sync       */
             int space = (int)sizeof u.aac.inbuf - u.aac.in_fill;
@@ -634,7 +733,7 @@ uint32_t dec_read(int32_t *pcm, uint32_t max_frames)
     switch (s_info.format) {
     case DEC_FMT_MP3: {
         /* dr_mp3 float -> 32-bit slots, rounded, saturated               */
-        static float tmp[1152 * 2];
+        float *tmp = s_scratch.f;
         const uint8_t ch = (uint8_t)u.mp3.channels;
         while (n < max_frames) {
             uint32_t want = max_frames - n;
@@ -651,7 +750,7 @@ uint32_t dec_read(int32_t *pcm, uint32_t max_frames)
         break;
     }
     case DEC_FMT_FLAC: {
-        static drflac_int32 tmp[1024 * 2];
+        drflac_int32 *tmp = s_scratch.fl;
         while (n < max_frames) {
             uint32_t want = max_frames - n;
             if (want > 1024) want = 1024;
@@ -670,24 +769,9 @@ uint32_t dec_read(int32_t *pcm, uint32_t max_frames)
         }
         break;
     }
-    case DEC_FMT_WAV: {
-        static drwav_int32 tmp[1024 * 2];
-        while (n < max_frames) {
-            uint32_t want = max_frames - n;
-            if (want > 1024) want = 1024;
-            drwav_uint64 got = drwav_read_pcm_frames_s32(&u.wav, want, tmp);
-            if (!got) break;
-            for (uint32_t i = 0; i < got; i++) {
-                int32_t l = tmp[i * u.wav.channels];
-                int32_t r = (u.wav.channels >= 2)
-                          ? tmp[i * u.wav.channels + 1] : l;
-                pcm[(n + i) * 2]     = l;
-                pcm[(n + i) * 2 + 1] = r;
-            }
-            n += (uint32_t)got;
-        }
+    case DEC_FMT_WAV:
+        n = wav_read(pcm, max_frames);
         break;
-    }
     case DEC_FMT_M4A:
         n = read_m4a_trimmed(pcm, max_frames);
         break;
@@ -708,28 +792,32 @@ bool dec_seek_ms(uint32_t ms)
     switch (s_info.format) {
     case DEC_FMT_MP3:  ok = drmp3_seek_to_pcm_frame(&u.mp3, frame);      break;
     case DEC_FMT_FLAC: ok = drflac_seek_to_pcm_frame(u.flac, frame);     break;
-    case DEC_FMT_WAV:  ok = drwav_seek_to_pcm_frame(&u.wav, frame);      break;
+    case DEC_FMT_WAV:
+        if (frame > u.wav.frames) frame = u.wav.frames;
+        ok = f_lseek(&s_fil, (FSIZE_t)(u.wav.data_off + frame * u.wav.block)) == FR_OK;
+        if (ok) u.wav.pos = frame;
+        break;
     case DEC_FMT_M4A: {
-        /* frame -> sample index (1024 PCM frames per AAC sample, 2048 for
-         * HE-AAC whose output rate is twice the core rate). The priming
-         * offset is added; whole frames below the target are decoded and
-         * dropped so the seek is sample-accurate.                        */
-        uint32_t spf = 1024u;
-        if (u.aac.mp4.track[u.aac.track].timescale &&
-            s_info.sample_rate >= 2u * u.aac.mp4.track[u.aac.track].timescale)
-            spf = 2048u;
+        /* 3.0.0: time -> frame through the track's timestamps (stts, read
+         * from the card), so variable frame durations and HE-AAC map
+         * exactly. The priming offset is added; whole frames below the
+         * target are decoded and dropped so the seek is sample-accurate. */
+        mp4idx_t *x = &u.aac.idx;
+        uint32_t ts = x->timescale ? x->timescale : s_info.sample_rate;
+        if (!ts || !s_info.sample_rate) break;
         uint64_t absf = frame + s_trim_delay;
-        u.aac.sample_idx = (unsigned)(absf / spf);
-        if (u.aac.sample_idx > u.aac.sample_count)
-            u.aac.sample_idx = u.aac.sample_count;
+        uint32_t si = mp4idx_sample_at(x, absf * ts / s_info.sample_rate);
+        if (si) si--;              /* one frame of pre-roll: AAC overlap-adds
+                                    * each frame with the one before, so the
+                                    * first frame after a cold seek is wrong */
+        if (!mp4idx_seek(x, si)) break;
         u.aac.pcm_avail = u.aac.pcm_pos = 0;
-        s_abs_frame = (uint64_t)u.aac.sample_idx * spf;
-        /* skip to the exact frame: treat (absf - s_abs_frame) as priming */
+        s_abs_frame = mp4idx_time_of(x, si) * s_info.sample_rate / ts;
         if (absf > s_abs_frame) {
-            static int32_t junk[256 * 2];
+            int32_t *junk = s_scratch.i;
             uint64_t left = absf - s_abs_frame;
             while (left) {
-                uint32_t k = left > 256 ? 256 : (uint32_t)left;
+                uint32_t k = left > 1024 ? 1024 : (uint32_t)left;
                 uint32_t got = read_aac(junk, k);
                 if (!got) break;
                 s_abs_frame += got;
@@ -766,6 +854,19 @@ bool dec_seek_ms(uint32_t ms)
     return ok;
 }
 
+bool dec_probe(const char *path)
+{
+    dec_info_t info;
+    s_probe = true;
+    bool ok = dec_open(path, &info);
+    if (ok) dec_close();
+    s_probe = false;
+    return ok;
+}
+
+const char *dec_last_error(void) { return s_err; }
+bool        dec_last_was_he(void) { return s_he; }
+
 uint32_t dec_tell_ms(void)
 {
     if (!s_info.sample_rate) return 0;
@@ -777,8 +878,7 @@ void dec_close(void)
     switch (s_info.format) {
     case DEC_FMT_MP3:  drmp3_uninit(&u.mp3);                     break;
     case DEC_FMT_FLAC: if (u.flac) drflac_close(u.flac);         break;
-    case DEC_FMT_WAV:  drwav_uninit(&u.wav);                     break;
-    case DEC_FMT_M4A:  MP4D_close(&u.aac.mp4);                   /* falls through */
+    case DEC_FMT_M4A:  mp4idx_close(&u.aac.idx);                 /* falls through */
     case DEC_FMT_AAC:  if (u.aac.hdec) AACFreeDecoder(u.aac.hdec); break;
     case DEC_FMT_OPUS: ogg_min_close(&u.opus.ogg);               break;
     default: break;

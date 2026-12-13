@@ -77,6 +77,11 @@ void settings_save(void) {}
 void settings_flush(void) {}
 bool settings_mounted(void) { return true; }
 uint32_t settings_mount_seq(void) { return 1; }
+/* 3.0.0 mocks: format offer, library check, volume steps                */
+static bool m_nofs; static uint32_t m_nofs_seq; static int m_formatted;
+bool settings_card_unformatted(void) { return m_nofs; }
+uint32_t settings_nofs_seq(void) { return m_nofs_seq; }
+bool settings_format_card(void) { m_formatted++; m_nofs = false; return true; }
 void settings_apply_eq(void) { eq_configure(cfg.eq_preset != 0, settings_eq_gains()); }
 const int8_t *settings_eq_gains(void) { const int8_t *g = eq_preset_gains(cfg.eq_preset); return g ? g : cfg.eq_custom; }
 void settings_apply_input(void) {}
@@ -163,6 +168,28 @@ void player_unpark(void) { m_unpark++; }
 uint32_t buttons_nav_chord_ms(void) { return m_chord; }
 
 void library_art_recheck(void) {}
+static bool m_rep_pending, m_rep_acked; static lib_report_t m_rep;
+bool library_report(lib_report_t *o) { *o = m_rep; return m_rep_pending || m_rep_acked; }
+bool library_report_pending(void) { return m_rep_pending; }
+void library_report_ack(void) { m_rep_pending = false; m_rep_acked = true; }
+uint32_t library_problem_count(void) { return 6; }
+bool library_problem(uint32_t n, char *w, uint32_t wl, char *p, uint32_t pl)
+{
+    static const char *const r[] = { "Apple Lossless", "Fragmented M4A", "Too big for memory",
+        "Path too long", "Apple Lossless", "HE-AAC (untested, plays)" };
+    static const char *const f[] = { "01 Hikari.m4a", "Track 07 (YouTube).m4a", "Live 2003 (192k).flac",
+        "A very long file name that the scan could not fit.m4a", "02 Automatic.m4a", "Radio edit.m4a" };
+    if (n >= 6) return false;
+    snprintf(w, wl, "%s", r[n]);
+    snprintf(p, pl, "/Music/%s", f[n]);
+    return true;
+}
+const char *library_reason_text(unsigned r)
+{
+    static const char *const t[] = { "Apple Lossless", "Copy-protected", "Fragmented M4A", "Over 2 channels",
+        "Unsupported codec", "DSD256", "Too big for memory", "Damaged file" };
+    return r < 8 ? t[r] : "?";
+}
 #include "artcache.h"
 const artcache_stats_t *artcache_stats(void) { static artcache_stats_t s = { 212, 3, 0, 840, 9 }; return &s; }
 
@@ -239,7 +266,14 @@ void player_toggle_pause(void)
 void player_next(void) { if (p_track + 1 < p_count) load(p_track + 1); }
 void player_prev(void) { if (p_track) load(p_track - 1); }
 void player_stop(void) { p_state = PLAYER_STOPPED; p_seq++; }
-void player_volume_delta(int8_t d) { int v = cfg.volume + d; cfg.volume = (uint8_t)(v < 0 ? 0 : v > 100 ? 100 : v); }
+uint8_t player_volume_step(void) { return (uint8_t)((cfg.volume * 16u + 50u) / 100u); }
+uint32_t player_skipped(void) { return 2; }
+void player_volume_delta(int8_t d)
+{
+    int s = player_volume_step() + d;
+    s = s < 0 ? 0 : s > 16 ? 16 : s;
+    cfg.volume = (uint8_t)((s * 100 + 8) / 16);
+}
 player_state_t player_state(void) { return p_state; }
 const track_tags_t *player_tags(void) { return &p_tags; }
 const uint8_t *player_art(void) { return p_has_art ? p_art : NULL; }
@@ -548,6 +582,43 @@ int main(void)
     SEL();  CHECK(ui_usb_choice() == UI_USB_CHARGE, "second row is Charge only (no USB DAC)");
     usb = USB_MSC; ui_usb_mode_changed();      shot("usb_storage");
     usb = USB_OFF; ui_usb_mode_changed(); poll();
+
+    /* 3.0.0: the library check report comes up after an update; only OK leaves */
+    memset(&m_rep, 0, sizeof m_rep);
+    m_rep.songs = 1243; m_rep.fail[LIB_R_ALAC] = 8; m_rep.fail[LIB_R_FRAG] = 4;
+    m_rep.fail[LIB_R_MEMORY] = 1; m_rep.over_songs = 84; m_rep.path_long = 2;
+    m_rep.he_aac = 3; m_rep.organised = 310;
+    m_rep_pending = true;
+    m_lib_wants = m_lib_busy = true; poll(); m_lib_wants = m_lib_busy = false; poll();
+    now_ms += 5000; poll();                    /* the "Library updated" toast */
+    shot("library_check");
+    CHECK(title_is("Library check"), "check report after a library update");
+    BACK(); key(BTN_SW1, BTN_EV_LONG); key(BTN_SW3, BTN_EV_SHORT);
+    CHECK(title_is("Library check") && m_rep_pending, "only OK leaves the report");
+    DOWN();                                    shot("library_check_files");
+    DOWN();                                    shot("library_check_files_2");
+    SEL(); now_ms += 5000; poll();
+    CHECK(!m_rep_pending && !title_is("Library check"), "OK acknowledges the report");
+
+    /* 3.0.0: a card with no file system: format offered, hold play to format */
+    m_nofs = true; m_nofs_seq++; poll(); now_ms += 5000; poll();
+    shot("format_offer");
+    CHECK(title_is("SD card"), "format offered for a card with no file system");
+    DOWN(); now_ms += 5000; poll();
+    CHECK(!title_is("SD card") && m_formatted == 0, "any other key cancels the format");
+    m_nofs_seq++; poll(); HOLDP();
+    CHECK(m_formatted == 1, "holding play formats");
+
+    /* 3.0.0: menu <-> Now Playing is a clean (flashing) refresh            */
+    {
+        unsigned f0 = n_full;
+        key(BTN_SW1, BTN_EV_LONG);             /* resume: menu -> Now Playing */
+        now_ms += 2000; poll();
+        CHECK(n_full > f0, "menu -> song: full refresh");
+        unsigned f1 = n_full;
+        BACK(); now_ms += 2000; poll();
+        CHECK(n_full > f1, "song -> menu: full refresh");
+    }
 
     printf("%d screens, %u full + %u partial refreshes\n", shot_n, n_full, n_partial);
     printf(fails ? "UI SIM FAILED (%d)\n" : "UI SIM PASSED\n", fails);

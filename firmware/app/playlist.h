@@ -66,6 +66,10 @@ bool     playlist_scan_needed(void);   /* next Play all will rescan       */
 bool        playlist_build_scan(void);
 bool        playlist_ensure_scan(void);
 const char *playlist_scan_path(void);
+/* 3.0.0: files / folders the last scan had to leave out (also listed in
+ * /.eplayer/scanskip.txt).                                               */
+void        playlist_scan_skips(uint32_t *too_long, uint32_t *too_deep);
+#define PLAYLIST_SCANSKIP "0:/.eplayer/scanskip.txt"
 
 /* 2.6.0 - browse a /Playlists file for the UI without disturbing the
  * list that is playing. Returns the entry count.                         */

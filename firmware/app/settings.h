@@ -73,6 +73,8 @@ typedef struct {
     uint16_t lab_mask;          /* power features on (powerlab.h PL_*)     */
     uint8_t  pl_pause;          /* paused -> DAC off after (index)         */
     uint8_t  pl_progress;       /* Now Playing bar step (index)            */
+    bool     auto_organise;     /* 3.0.0: sort loose /Music files into
+                                   Artist/Album folders on library updates */
     uint8_t  pl_batt;           /* battery poll period (index)             */
     uint8_t  pl_tick;           /* light-sleep heartbeat (index)           */
     uint8_t  pl_cruise;         /* 0 PLL 48 MHz range 3, 1 AHB /4          */
@@ -112,6 +114,10 @@ void settings_sd_status(char *buf, unsigned n);
 bool settings_remount_quiet(void);
 void settings_unmount(void);            /* before SD power-off / USB MSC  */
 bool settings_mounted(void);
+/* 3.0.0: the card answers but has no FAT/exFAT; format it (erases all).  */
+bool     settings_card_unformatted(void);
+uint32_t settings_nofs_seq(void);       /* changes on each such mount try  */
+bool     settings_format_card(void);
 uint32_t settings_mount_seq(void);
 void settings_load(void);
 void settings_apply(void);              /* push values into the drivers   */

@@ -1,0 +1,89 @@
+--- a/aacdec.c	2026-12-13 16:50:41.784416677 +0000
++++ b/aacdec.c	2026-12-13 16:25:48.089195010 +0000
+@@ -71,14 +71,35 @@
+ 	if (!aacDecInfo)
+ 		return 0;
+ 
++	/* eink_mp3 3.0: the ~50 KB SBR state is no longer allocated here.
++	 * AACEnableSBR() allocates it once a stream is known to be HE-AAC
++	 * (explicit in the AudioSpecificConfig, or an SBR fill element seen,
++	 * which sets sbrSeen). Until then SBR data is ignored and the core
++	 * decodes as plain AAC-LC.                                          */
++	return (HAACDecoder)aacDecInfo;
++}
++
++int AACEnableSBR(HAACDecoder hAACDecoder)
++{
+ #ifdef AAC_ENABLE_SBR
+-	if (InitSBR(aacDecInfo)) {
+-		AACFreeDecoder(aacDecInfo);
+-		return 0;
+-	}
++	AACDecInfo *aacDecInfo = (AACDecInfo *)hAACDecoder;
++	if (!aacDecInfo)
++		return ERR_AAC_NULL_POINTER;
++	if (aacDecInfo->psInfoSBR)
++		return ERR_AAC_NONE;
++	if (InitSBR(aacDecInfo))
++		return ERR_AAC_SBR_INIT;
++	return ERR_AAC_NONE;
++#else
++	(void)hAACDecoder;
++	return ERR_AAC_SBR_INIT;
+ #endif
++}
+ 
+-	return (HAACDecoder)aacDecInfo;
++int AACSBRSeen(HAACDecoder hAACDecoder)
++{
++	AACDecInfo *aacDecInfo = (AACDecInfo *)hAACDecoder;
++	return aacDecInfo ? aacDecInfo->sbrSeen : 0;
+ }
+ 
+ HAACDecoder AACInitDecoderPre(void *ptr, int sz)
+--- a/aacdec.h	2026-12-13 16:50:41.784435551 +0000
++++ b/aacdec.h	2026-12-13 16:25:48.090269023 +0000
+@@ -153,6 +153,8 @@
+ /* public C API */
+ HAACDecoder AACInitDecoder(void);
+ HAACDecoder AACInitDecoderPre(void *ptr, int sz);
++int AACEnableSBR(HAACDecoder hAACDecoder);   /* eink_mp3 3.0 */
++int AACSBRSeen(HAACDecoder hAACDecoder);
+ void AACFreeDecoder(HAACDecoder hAACDecoder);
+ int AACDecode(HAACDecoder hAACDecoder, unsigned char **inbuf, int *bytesLeft, short *outbuf);
+ 
+--- a/aaccommon.h	2026-12-13 16:50:41.784394258 +0000
++++ b/aaccommon.h	2026-12-13 16:25:48.089821375 +0000
+@@ -52,7 +52,7 @@
+ 
+ // Can't fit in ESP8266 RAM
+ //#ifndef ESP8266
+-#define AAC_ENABLE_SBR 0 
++#define AAC_ENABLE_SBR      /* on; allocated lazily (eink_mp3 3.0, AACEnableSBR) */
+ //#endif
+ 
+ #pragma GCC optimize ("O3")
+@@ -150,6 +150,7 @@
+ 	int profile;
+ 	int format;
+ 	int sbrEnabled;
++	int sbrSeen;		/* eink_mp3 3.0: SBR fill element seen (sticky) */
+ 	int tnsUsed;
+ 	int pnsUsed;
+ 	int frameCount;
+--- a/decelmnt.c	2026-12-13 16:50:41.784563759 +0000
++++ b/decelmnt.c	2026-12-13 16:25:48.089578066 +0000
+@@ -330,8 +330,11 @@
+ 	 */
+ 	if (psi->fillCount > 0) {
+ 		aacDecInfo->fillExtType = (int)((psi->fillBuf[0] >> 4) & 0x0f);
+-		if (aacDecInfo->fillExtType == EXT_SBR_DATA || aacDecInfo->fillExtType == EXT_SBR_DATA_CRC)
+-			aacDecInfo->sbrEnabled = 1;
++		if (aacDecInfo->fillExtType == EXT_SBR_DATA || aacDecInfo->fillExtType == EXT_SBR_DATA_CRC) {
++			aacDecInfo->sbrSeen = 1;               /* eink_mp3 3.0: lazy SBR */
++			if (aacDecInfo->psInfoSBR)
++				aacDecInfo->sbrEnabled = 1;
++		}
+ 	}
+ #endif
+ 

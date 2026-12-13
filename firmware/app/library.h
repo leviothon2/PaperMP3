@@ -79,7 +79,7 @@ bool        library_busy(void);          /* build or art pass running    */
  * = work is waiting for it; library_exclusive(true) lets it run.        */
 bool        library_wants_exclusive(void);
 void        library_exclusive(bool on);
-enum { LIB_PHASE_CHECK, LIB_PHASE_SONGS, LIB_PHASE_INDEX, LIB_PHASE_ART };
+enum { LIB_PHASE_CHECK, LIB_PHASE_SONGS, LIB_PHASE_INDEX, LIB_PHASE_ART, LIB_PHASE_GLYPHS, LIB_PHASE_SORT };
 typedef struct { uint8_t phase; uint32_t done, total, skipped; } lib_build_info_t;
 void        library_build_info(lib_build_info_t *b);
 void        library_art_recheck(void);   /* album art switched back on   */
@@ -102,5 +102,34 @@ bool library_track(uint32_t idx, lib_track_t *out);
 bool library_track_path(uint32_t idx, char *path, uint32_t len);
 /* Title for a file path (playlist screens); false if not in the index. */
 bool library_title_for_path(const char *path, char *title, uint32_t len);
+
+/* ---- 3.0.0: library check ---------------------------------------------------
+ * Every file is opened during the build the way the player would open it.
+ * Files that can't play are left out of the library and of "Play all"
+ * (never silently skipped into) and listed with the reason in
+ * /.eplayer/problems.txt. A report with counts - plus anything the scan
+ * or the limits left out - is shown on a screen that needs OK.          */
+enum {
+    LIB_R_ALAC, LIB_R_DRM, LIB_R_FRAG, LIB_R_CHANNELS,
+    LIB_R_CODEC, LIB_R_DSD256, LIB_R_MEMORY, LIB_R_DAMAGED, LIB_R_N
+};
+typedef struct {
+    uint32_t magic, sig, ack;
+    uint32_t songs;                     /* in the library                 */
+    uint32_t fail[LIB_R_N];             /* hidden, by reason              */
+    uint32_t he_aac;                    /* in, but untested on hardware   */
+    uint32_t over_songs, over_artists, over_albums;   /* library limits   */
+    uint32_t path_long, path_deep;      /* left out by the scan           */
+    uint32_t lists_over, list_entries_over, list_name_long;
+    uint32_t organised, organise_failed;               /* auto-organise   */
+} lib_report_t;
+
+const char *library_reason_text(unsigned r);
+bool        library_report(lib_report_t *out);     /* of the READY index  */
+bool        library_report_pending(void);          /* problems, no OK yet */
+void        library_report_ack(void);
+uint32_t    library_problem_count(void);
+bool        library_problem(uint32_t n, char *why, uint32_t wl, char *path, uint32_t pl);
+const char *library_playall_path(void);            /* NULL: use the scan  */
 
 #endif /* LIBRARY_H */

@@ -28,6 +28,8 @@ typedef enum {
     PLAYER_ERR_OUTPUT,         /* DAC or I2S clock not working            */
     PLAYER_ERR_BUSY,           /* USB storage or DAC owns the card/audio  */
     PLAYER_ERR_NO_HEADPHONES,  /* 2.7.0: jack empty - loaded, not playing */
+    PLAYER_ERR_SKIPPED,        /* 3.0.0: unplayable songs were skipped -
+                                  player_skipped() says how many         */
 } player_err_t;
 
 void player_init(void);
@@ -39,6 +41,9 @@ void player_toggle_pause(void);
 void player_next(void);               /* user skip (ignores repeat-one)   */
 void player_prev(void);               /* restarts track if > 3 s in       */
 void player_stop(void);
+uint32_t player_skipped(void);            /* 3.0.0: with PLAYER_ERR_SKIPPED */
+#define PLAYER_VOL_STEPS 16u              /* 3.0.0 */
+uint8_t player_volume_step(void);         /* 0..PLAYER_VOL_STEPS */
 void player_volume_delta(int8_t d);   /* +-1 per key repeat               */
 
 player_state_t player_state(void);

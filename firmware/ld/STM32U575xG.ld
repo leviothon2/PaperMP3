@@ -31,7 +31,7 @@ MEMORY
 }
 
 _estack = ORIGIN(RAM) + LENGTH(RAM);
-_Min_Heap_Size  = 0x28000;  /* 160K                                      */
+_Min_Heap_Size  = 0x32000;  /* 200K (3.0.0; 160K before)               */
 _Min_Stack_Size = 0xC000;   /* 48K                                       */
 
 SECTIONS

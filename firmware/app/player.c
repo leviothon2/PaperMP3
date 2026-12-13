@@ -289,10 +289,15 @@ static bool reuse_or_start_output(void)
 
 /* Open + play; unplayable entries (corrupt, DSD256, missing) are skipped
  * forward, bounded so a playlist of nothing but bad files can't spin.    */
+static uint32_t s_skipped;           /* 3.0.0: shown, never silent        */
+
+uint32_t player_skipped(void) { return s_skipped; }
+
 static bool load_track(uint32_t pos)
 {
     uint32_t n = playlist_count();
     bool output_failed = false;
+    uint32_t skipped = 0;
     /* Leaving an episode by skipping: keep where it was.                  */
     if (s_is_pod && s_track_open && s_state != PLAYER_STOPPED)
         podcast_note(s_path, player_pos_ms(), player_len_ms(), false);
@@ -323,12 +328,17 @@ static bool load_track(uint32_t pos)
                 s_state = PLAYER_PLAYING;
                 remember_position(start_ms);
                 changed(true);
+                /* 3.0.0: the library check hides files that can't play;
+                 * one that still fails (damaged after the check, or a
+                 * playlist entry) is skipped with a message, not silently. */
+                if (skipped) { s_skipped = skipped; set_error(PLAYER_ERR_SKIPPED); }
                 return true;
             }
             output_failed = true;
             break;                       /* the DAC, not the file, failed */
         }
         if (s_is_pod) break;             /* never slide to another episode */
+        skipped++;
         if (++pos >= n) {
             if (settings_get()->repeat == 1) pos = 0;
             else break;
@@ -479,12 +489,22 @@ void player_storage_lost(void)
     if (s_state != PLAYER_STOPPED) { s_state = PLAYER_STOPPED; changed(false); }
 }
 
+/* 3.0.0: 16 volume steps, like a phone (2.x moved 2 % per press = 50
+ * presses end to end). The stored level stays 0..100 so the sleep-timer
+ * fade can still ramp smoothly; a step is 100/16 of it, about 4 dB in
+ * the DAC's 0.5 dB scale (cs43131_set_volume).                          */
+uint8_t player_volume_step(void)
+{
+    return (uint8_t)((settings_get()->volume * PLAYER_VOL_STEPS + 50u) / 100u);
+}
+
 void player_volume_delta(int8_t d)
 {
     settings_t *cfg = settings_get();
-    int v = (int)cfg->volume + d;
-    if (v < 0) v = 0;
-    if (v > 100) v = 100;
+    int s = (int)player_volume_step() + d;
+    if (s < 0) s = 0;
+    if (s > (int)PLAYER_VOL_STEPS) s = PLAYER_VOL_STEPS;
+    int v = (s * 100 + (int)PLAYER_VOL_STEPS / 2) / (int)PLAYER_VOL_STEPS;
     cfg->volume = (uint8_t)v;
     cs43131_set_volume(cfg->volume);
     settings_save();

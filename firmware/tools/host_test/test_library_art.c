@@ -18,6 +18,9 @@
 #include "artcache.h"
 #include "powerlab.h"
 #include "decoder.h"
+#include "dsd.h"
+#include "textx.h"
+#include "organise.h"
 #include "tags.h"
 #include "diag.h"
 #include "ff.h"
@@ -64,6 +67,20 @@ dec_format_t dec_format_from_path(const char *p)
     return !strcasecmp(d, ".mp3") ? DEC_FMT_MP3 : !strcasecmp(d, ".flac") ? DEC_FMT_FLAC :
            !strcasecmp(d, ".m4a") ? DEC_FMT_M4A : DEC_FMT_UNKNOWN;
 }
+/* 3.0.0 library check: a file called "*alac*" is Apple Lossless, "*he*" HE-AAC */
+static const char *probe_err = "";
+static bool probe_he;
+bool dec_probe(const char *path)
+{
+    probe_he = strstr(path, "_he") != NULL;
+    if (strstr(path, "alac")) { probe_err = "Apple Lossless"; return false; }
+    return true;
+}
+const char *dec_last_error(void) { return probe_err; }
+bool dec_last_was_he(void) { return probe_he; }
+bool dsd_open(const char *path, dsd_info_t *i) { (void)path; i->rate = DSD_64; return true; }
+void dsd_close(void) {}
+bool usb_app_storage_owned(void) { return false; }
 
 /* ---- card ---- */
 static void put_bin(const char *path, const void *d, unsigned n)
@@ -109,6 +126,16 @@ static void mp3(const char *path, const char *title, const char *artist, const c
     buf[6] = (sz >> 21) & 0x7F; buf[7] = (sz >> 14) & 0x7F; buf[8] = (sz >> 7) & 0x7F; buf[9] = sz & 0x7F;
     memset(p, 0x55, 2000); p += 2000;
     put_bin(path, buf, (unsigned)(p - buf));
+}
+
+static char *slurp(const char *path)
+{
+    static char buf[8192];
+    FIL f; UINT br = 0;
+    buf[0] = 0;
+    if (f_open(&f, path, FA_READ) == FR_OK) { f_read(&f, buf, sizeof buf - 1, &br); f_close(&f); }
+    buf[br] = 0;
+    return buf;
 }
 
 static uint32_t k_alpha, k_beta, k_loose, k_gamma, k_loose2;
@@ -317,6 +344,76 @@ int main(void)
     library_request();
     run_to_idle("art off");
     CHECK(library_arena_lend(104000) != NULL, "art off: arena");
+
+    /* ---- 3.0.0: library check, Play all list, glyph file, Sort Music folder ---- */
+    cfg.album_art = false;
+    mp3("0:/Music/Alpha/03_alac.m4a", "Lossless", "Alpha", NULL, "First", NULL, 0);
+    /* the ID3 frames here are Latin-1, so the Japanese goes in the file name (U+5B87) */
+    mp3("0:/Music/Alpha/04_he \xE5\xAE\x87.m4a", "He", "Alpha", NULL, "First", NULL, 0);
+    /* the font pack arrives inside a firmware update file in /Firmware */
+    f_mkdir("0:/Firmware");
+    {
+        FILE *pf = fopen("fontpack_test.bin", "rb");
+        CHECK(pf != NULL, "fontpack_test.bin (run.sh makes it)");
+        if (pf) {
+            static uint8_t bun[600000];
+            unsigned n = (unsigned)fread(bun + 16384, 1, sizeof bun - 16384 - 32, pf);
+            fclose(pf);
+            memset(bun, 0x5A, 16384);                        /* the "image"  */
+            uint32_t tr[5] = { 16384, 16384, n, 0, 0 };
+            memcpy(&tr[3], bun + 16384 + 28, 4);             /* pack id      */
+            memcpy(bun + 16384 + n, "EPLYFONTPACK", 12);
+            memcpy(bun + 16384 + n + 12, tr, 20);
+            put_bin("0:/Firmware/eink_mp3_test_bundle.bin", bun, 16384 + n + 32);
+        }
+    }
+    mount_seq++;
+    playlist_invalidate_scan();                          /* what a mount does */
+    library_request();
+    run_to_idle("library check");
+    CHECK(library_track_count() == 11, "check: tracks %u (one hidden)", (unsigned)library_track_count());
+    lib_report_t rep;
+    CHECK(library_report(&rep) && rep.fail[LIB_R_ALAC] == 1 && rep.he_aac == 1, "report counts");
+    CHECK(library_report_pending(), "report waits for OK");
+    library_report_ack();
+    CHECK(!library_report_pending(), "OK clears the report");
+    char why[40], pth[256];
+    CHECK(library_problem(0, why, sizeof why, pth, sizeof pth) && !strcmp(why, "Apple Lossless") &&
+          strstr(pth, "03_alac"), "problems.txt: %s %s", why, pth);
+    const char *pa = library_playall_path();
+    CHECK(pa != NULL, "checked Play all list");
+    if (pa) {
+        char *s = slurp(pa);
+        CHECK(!strstr(s, "03_alac") && strstr(s, "04_he") && !strncmp(s, "#sig ", 5), "Play all list content");
+    }
+    FILINFO gfi;
+    CHECK(f_stat(TEXTX_PACK, &gfi) == FR_OK, "font pack copied out of the update file");
+    CHECK(f_stat(TEXTX_GLYPHS, &gfi) == FR_OK, "glyph file made");
+    gfx_xglyph_t xg;
+    CHECK(textx_glyph(&font_ui14, 0x5B87, &xg) && xg.width >= 10, "glyph for U+5B87 from the card");
+    CHECK(!textx_glyph(&font_ui14, 0x4E00, &xg), "a character not in use is not in the file");
+    /* the same problems again: no new OK needed */
+    mount_seq++;
+    playlist_invalidate_scan();
+    library_rebuild();
+    run_to_idle("same problems");
+    CHECK(!library_report_pending(), "same problems, already OK'd: no screen");
+
+    /* Sort Music folder */
+    cfg.auto_organise = true;
+    mp3("0:/Music/loose one.mp3", "Loose", "New Artist", NULL, "New Album", NULL, 0);
+    f_mkdir("0:/Playlists");
+    put_bin("0:/Playlists/p.m3u", "#EXTM3U\n/Music/loose one.mp3\n", 30);
+    mount_seq++;
+    playlist_invalidate_scan();
+    library_request();
+    run_to_idle("sort");
+    CHECK(f_stat("0:/Music/New Artist/New Album/loose one.mp3", &gfi) == FR_OK, "loose file sorted");
+    CHECK(f_stat("0:/Music/loose one.mp3", &gfi) != FR_OK, "loose file gone from /Music");
+    CHECK(strstr(slurp("0:/Playlists/p.m3u"), "/Music/New Artist/New Album/loose one.mp3") != NULL,
+          "playlist follows the move");
+    CHECK(library_report(&rep) && rep.organised == 1, "report: %u sorted", (unsigned)rep.organised);
+    CHECK(library_track_count() == 12, "sorted file in the library (%u)", (unsigned)library_track_count());
 
     printf(fails ? "LIBRARY ART HOST TEST FAILED (%d)\n" : "LIBRARY ART HOST TEST PASSED\n", fails);
     return fails != 0;

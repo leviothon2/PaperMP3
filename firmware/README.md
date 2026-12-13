@@ -4,7 +4,7 @@ STM32U575RGT6 · CS43131 DAC/HP-amp · nPM1300 PMIC · SSD1681 1.54" 200×200 e-
 
 **Firmware 2.7.1 (beta)** — 2.7.0 with headphone detect fixed (internal pull-up on the codec INT line, which V2 lacks; no lost plug/unplug events; see `CHANGELOG.md`). 2.7.0: the panel is now driven by a fork of InkBoy's display driver (github.com/kuslota/InkBoy), carried over from the display-test firmware together with its hardened SD-card driver, settings kept in internal flash and adjustable key timing. Menus and song changes no longer flash; a clean refresh runs every so often. New on top: a headphone gate (no playback with the jack empty), a quick menu on Now Playing (sleep timer, remove from playlist, loop song, podcast speed, the queue), podcasts from `/Podcasts` with a position per episode, a new main-menu order, **Device settings** with sections, lists that wrap around and five cursor styles. **2.7.0 has not run on the board yet**; it builds cleanly and its PC-side tests pass. 2.6.7 (rail stays on during sleep) is the base. **Hardware revision: "Schematic1 V2" (MP3 mainboard V2).** See `CHANGELOG.md` for everything that changed, and `docs/DISPLAY.md` for the display driver.
 
-Formats: MP3, FLAC, WAV, M4A/AAC (LC + HE-AAC), Opus, DSD (DSF/DFF) as DoP — DSD64 and DSD128; DSD256 files are skipped (V2 has no native DSD wiring, see below).
+Formats: MP3, FLAC, WAV (PCM / float), M4A/AAC (LC + HE-AAC; any length since 3.0.0), Opus, DSD (DSF/DFF) as DoP — DSD64 and DSD128; DSD256 files are skipped (V2 has no native DSD wiring, see below). 3.0.0: files that can't play are found by the library check and listed, not skipped in silence.
 
 **Tested on hardware (2.5.0): MP3 and AAC (M4A) only.** FLAC, WAV, Opus and DSD/DoP are built in and decode in the same pipeline, but haven't been played on the board yet — treat them as untested. USB modes: mass storage (raw card) or charge only, chosen on-screen at plug-in (2.9.5: the USB DAC is removed). No RTOS — interrupt-driven superloop with a Stop 2 deep-sleep state.
 
@@ -29,7 +29,8 @@ tools/       gen_font.py, build_windows.ps1, check_safety.py (panel command
              audit), host_test/ (driver, time stretcher and card code on the
              PC), ui_sim/ (the real ui.c on the PC, screens to PNG)
 third_party/ fetch.sh pins: STM32CubeU5 (HAL + CMSIS submodules), FatFs R0.15,
-             dr_libs, minimp4, helix-aac, libopus (fixed-point),
+             dr_libs (mp3, flac), helix-aac (lazy SBR patch), libopus (fixed-point);
+             M4A index read from the card: audio/mp4idx.c (3.0.0),
              TinyUSB 0.17
 ```
 
@@ -57,7 +58,9 @@ cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DCMAKE
 cmake --build build
 ```
 
-Produces `build/eink_mp3.elf/.bin/.hex`. Current image: **≈ 474 KB of the 504 KB a bank may hold** (the last 8 KB page keeps the settings), **RAM 99.7 %** including the 160 KB heap and 48 KB stack — 2 KB of static RAM is spare, so a new static buffer has to replace an old one.
+Produces `build/eink_mp3.elf/.bin/.hex`. Current image (3.0.0): **≈ 488–496 KB of the 504 KB a bank may hold** (the lower figure with xPack GCC 13.2.1, the higher with the 2.9.5 toolchain's larger C library; the last 8 KB page keeps the settings), **RAM 98.8 %** including the 200 KB heap and 48 KB stack — 9 KB is unassigned above the stack.
+
+**Update file with the font pack (3.0.0):** `python3 tools/gen_fontpack.py --latin DejaVuSansCondensed.ttf --latin-bold DejaVuSansCondensed-Bold.ttf --cjk NotoSansCJK-Regular.ttc --cjk-bold NotoSansCJK-Bold.ttc -o fontpack.bin`, then `python3 tools/bundle_update.py build/eink_mp3.bin fontpack.bin eink_mp3_vX.Y.Z_bundle.bin`. Ship both the plain `.bin` and the bundle; players on 2.9.x install the plain one first.
 
 Checks that need no board: `tools/host_test/run.sh` (panel driver against a fake SSD1681, time stretcher, card code on a RAM disk), `tools/ui_sim/run.sh` (every screen through the real `ui.c`, written to PNG) and `python3 tools/check_safety.py`. The decode paths (Opus, Helix AAC, decoder glue, resampler, pipeline) are built `-O2`; everything else `-Os`.
 
@@ -135,7 +138,7 @@ Full rationale (including the LVGL / 1-bpp / grayscale trade-offs) lives in `../
 
 **Gapless (2.6.0, Settings → Gapless).** At the end of a track the next one is opened straight away and its audio follows the last sample of the previous one in the same ring buffer, as long as the sample rate is the same (a rate change still needs a short DAC restart). MP3 encoder delay/padding (LAME header) and AAC priming/padding (iTunSMPB tag or edit list) are trimmed, so albums mixed as one piece play without clicks or gaps.
 
-**Library (2.6.0).** Main menu → Music (every song A–Z), Artists (album artist if tagged, else artist; "The" ignored when sorting) → albums → songs, Albums (A–Z). Built in the background from the tags of the "Play all" scan into `/.eplayer/` (playback keeps running; rebuilt only when the file list changes; limits 4096 songs / 1024 artists / 1536 albums). Playlists, artists and albums open as Shuffle / Play / bold line / songs.
+**Library (2.6.0).** Main menu → Music (every song A–Z), Artists (album artist if tagged, else artist; "The" ignored when sorting) → albums → songs, Albums (A–Z). Built in the background from the tags of the "Play all" scan into `/.eplayer/` (playback keeps running; rebuilt only when the file list changes; limits 4096 songs / 1024 artists / 1536 albums). **3.0.0:** every file is also opened during the build; what can't play is hidden and listed on a **Library check** screen that needs OK (with anything over the limits), and in `/.eplayer/problems.txt`. **Settings → Sort Music folder** moves loose files in `/Music` into Artist/Album folders on each library update. Playlists, artists and albums open as Shuffle / Play / bold line / songs.
 
 **Firmware update from SD (2.6.0).** Dual-bank: the running image is never written; the update goes to the other bank, is CRC-verified, its vector table written last, then `SWAP_BANK` flips. A trial counter in an RTC backup register rolls back after three restarts inside the first 20 s. The linker caps the image at 512 KB.
 
@@ -169,7 +172,7 @@ Full rationale (including the LVGL / 1-bpp / grayscale trade-offs) lives in `../
 
 **Settings & resume on SD — and, since 2.7.0, the device settings in flash too.** The last 8 KB page of the running bank holds a copy of the device settings (`app/flash_store.c`, 32 saves per erase, written only when a setting changes), loaded before the card is touched; volume and the resume point stay on the card. `settings.txt` is human-editable, survives reflashes, and wins over the flash copy when it loads; changes are batched and written 5 s after the first unsaved change (and immediately before sleep, a reboot chord or USB storage hand-off). The card is re-read whenever it is mounted (boot, insert, after USB storage), so edits made on a computer are picked up. Resume state (playlist, index, position, shuffle on/off and seed) rides in the same file — SW1 long-press restores it ("playlist 2, shuffle" style); the shuffle seed is saved with it so the order survives sleep and reboot.
 
-**Fonts.** DejaVu Sans Condensed rendered to 1-bpp (`tools/gen_font.py`): 11/14/18-bold px plus 17/21 px for **Settings → Text size** (Small = the 2.5 size, 6 list rows; Medium 5; Large 4), ASCII-only (~15 KB total): CJK would cost 200 KB–1 MB (`flash_budget.md` §6) — non-ASCII tag characters render as `?`.
+**Fonts.** DejaVu Sans Condensed rendered to 1-bpp (`tools/gen_font.py`): 11/14/18-bold px plus 17/21 px for **Settings → Text size** (Small = the 2.5 size, 6 list rows; Medium 5; Large 4), ASCII-only (~15 KB total): CJK would cost 200 KB–1 MB (`flash_budget.md` §6). **3.0.0:** every other character is drawn from `/.eplayer/glyphs.bin`, generated by the library update from the font pack (`tools/gen_fontpack.py`, ~10,500 characters incl. JIS kanji and Hangul, carried in the firmware update file) with only the characters the card uses; emoji and anything else the pack lacks show as `?`.
 
 **Fault policy.** HardFault et al. record a report and reset the device — for a pocket player a reboot beats a lock-up; the resume file makes it nearly invisible, and the report makes it debuggable.
 

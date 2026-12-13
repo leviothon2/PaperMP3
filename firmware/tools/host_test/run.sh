@@ -39,10 +39,31 @@ gcc -std=gnu11 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. -I$R/app \
 # 3b. 2.9.0 art cache: library build + art pass (library.c, tags.c, artcache.c, picojpeg) on the
 #     RAM disk, with JPEG fixtures made by Pillow.
 python3 gen_art_fixtures.py art_fixtures.h
+# 3.0.0: a small font pack (a few characters) for the glyph-file test
+python3 - <<'PY'
+import struct
+# U+5B87 U+591A U+7530 in all 8 sizes: 12 px wide boxes (enough to test the plumbing)
+heights=[14,17,19,21,22,23,25,28]; cps=[0x591A,0x5B87,0x7530]
+idx=b''; data=b''
+for cp in cps:
+    rec=bytearray(16); subs=[]
+    for h in heights:
+        subs.append(len(rec)); rec+=bytes([12,13])+bytes([0xFF,0xF0])*h
+    rec[0:16]=struct.pack('<8H',*subs); idx+=struct.pack('<II',cp,len(data)); data+=bytes(rec)
+hdr=struct.pack('<4sHBBIII8BI',b'EGP1',1,8,0,len(cps),32,32+8*len(cps),*heights,0x1234)
+open('fontpack_test.bin','wb').write(hdr+idx+data)
+PY
+# gfx_utf8_next without the panel driver
+python3 - <<'PY'
+src=open('../../drivers/gfx.c').read()
+i=src.index('uint32_t gfx_utf8_next'); j=src.index('typedef struct { int w, adv, stride;')
+open('utf8_host.c','w').write('#include <stdint.h>\n'+src[i:j])
+PY
 gcc -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter \
     -Istub -Iff_host -I. -I$R/Core/Inc -I$R/app -I$R/audio \
     test_library_art.c $R/app/library.c $R/app/artcache.c $R/app/imgdec.c $R/audio/tags.c \
-    $R/app/playlist.c $R/app/podcast.c ff_host/ff.c ff_host/ffunicode.c -lm -o host_test_library_art
+    $R/app/playlist.c $R/app/podcast.c $R/app/textx.c $R/app/organise.c utf8_host.c \
+    $R/assets/font_ui*.c ff_host/ff.c ff_host/ffunicode.c -lm -o host_test_library_art
 ./host_test_library_art
 # 4. headphone detect (2.7.1): drivers/cs43131.c against a model of the codec's detect block and
 #    the INT line - plug/unplug both ways from either boot state, a missed EXTI edge, unplug and

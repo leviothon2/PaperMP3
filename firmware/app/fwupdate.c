@@ -261,6 +261,16 @@ bool fwu_install(const char *name, fwu_progress_cb cb, const char **err)
     strcat(path, name);
     if (f_open(&f, path, FA_READ) != FR_OK) { *err = "Can't open file"; return false; }
     uint32_t size = (uint32_t)f_size(&f);
+    /* 3.0.0: an update file may carry the font pack after the image
+     * (tools/bundle_update.py; trailer in the last 32 bytes). Only the
+     * image is flashed - the library update copies the pack to the card. */
+    if (size > BANK_SIZE && size >= 32u) {
+        struct { char magic[12]; uint32_t image_len, pack_off, pack_len, pack_id, rsv; } tr;
+        if (f_lseek(&f, size - 32u) == FR_OK && f_read(&f, &tr, 32, &br) == FR_OK && br == 32 &&
+            !memcmp(tr.magic, "EPLYFONTPACK", 12) && tr.image_len <= BANK_SIZE)
+            size = tr.image_len;
+        f_lseek(&f, 0);
+    }
     if (size < 16384u || size > BANK_SIZE) { f_close(&f); *err = "Bad size"; return false; }
 
     uint8_t head[16];

@@ -11,7 +11,7 @@
 
 cmake_minimum_required(VERSION 3.22)
 project(eink_mp3 C ASM)
-set(FW_VERSION "2.9.5")
+set(FW_VERSION "3.0.0")
 set(FW_CHANNEL "beta")
 
 set(CMAKE_C_STANDARD 11)
@@ -60,6 +60,7 @@ add_executable(${PROJECT_NAME}
     drivers/sai_audio.c
     # audio
     audio/decoder.c
+    audio/mp4idx.c
     audio/ogg_min.c
     audio/resampler.c
     audio/sinc_table.c
@@ -78,6 +79,8 @@ add_executable(${PROJECT_NAME}
     app/usb_descriptors.c
     app/diskio_sd.c
     app/library.c
+    app/textx.c
+    app/organise.c
     app/artcache.c
     app/imgdec.c
     app/fuelgauge.c
@@ -188,6 +191,7 @@ file(GLOB_RECURSE SPEED_SRC
     ${TP}/opus/celt/*.c ${TP}/opus/silk/*.c ${TP}/helix-aac/*.c)
 list(APPEND SPEED_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/audio/decoder.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/audio/mp4idx.c
     ${CMAKE_CURRENT_SOURCE_DIR}/audio/resampler.c
     ${CMAKE_CURRENT_SOURCE_DIR}/audio/eq.c
     ${CMAKE_CURRENT_SOURCE_DIR}/audio/audio_pipeline.c

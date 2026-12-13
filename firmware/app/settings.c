@@ -122,6 +122,7 @@ enum {
     FL_ART_BW = 1u << 12,               /* 2.9.0: art grayscale OFF (0 = on,
                                            so 2.8.0 records keep it on)     */
     FL_DEV = 1u << 13,                  /* 2.9.1: developer mode            */
+    FL_ORGANISE = 1u << 14,             /* 3.0.0: sort Music folder         */
 };
 
 static bool        s_sd_1bit_session;   /* DAT0-only fallback in use      */
@@ -149,7 +150,8 @@ static void flash_pack(flash_cfg_t *f)
         (s_cfg.hp_detect ? FL_HP : 0) | (s_cfg.timer_song_end ? FL_SONG_END : 0) |
         (s_cfg.sw1_double ? FL_SW1_DOUBLE : 0) | (s_cfg.nav_on_press ? FL_ON_PRESS : 0) |
         (s_cfg.sd_4bit ? FL_SD_4BIT : 0) | (s_cfg.hp_highz ? FL_HP_HIGHZ : 0) |
-        (s_cfg.art_gray ? 0 : FL_ART_BW) | (s_cfg.dev_mode ? FL_DEV : 0));
+        (s_cfg.art_gray ? 0 : FL_ART_BW) | (s_cfg.dev_mode ? FL_DEV : 0) |
+        (s_cfg.auto_organise ? FL_ORGANISE : 0));
     f->lab_mask = s_cfg.lab_mask;
     f->pl_pause = s_cfg.pl_pause;       f->pl_progress = s_cfg.pl_progress;
     f->pl_batt = s_cfg.pl_batt;         f->pl_tick = s_cfg.pl_tick;
@@ -178,6 +180,7 @@ static void flash_unpack(const flash_cfg_t *f)
     s_cfg.hp_highz = f->flags & FL_HP_HIGHZ;
     s_cfg.art_gray = !(f->flags & FL_ART_BW);
     s_cfg.dev_mode = f->flags & FL_DEV;
+    s_cfg.auto_organise = f->flags & FL_ORGANISE;
     s_cfg.lab_mask = f->lab_mask;
     s_cfg.pl_pause = f->pl_pause;       s_cfg.pl_progress = f->pl_progress;
     s_cfg.pl_batt = f->pl_batt;         s_cfg.pl_tick = f->pl_tick;
@@ -257,6 +260,7 @@ void settings_apply_eq(void)
  * card is used on DAT0 only for this session and the status says so.     */
 static uint8_t s_sd_tries;
 static int     s_sd_fresult = -1;
+static uint32_t s_nofs_seq;             /* 3.0.0: mounts that found no FS  */
 
 bool settings_card_start(void)
 {
@@ -290,6 +294,7 @@ bool settings_remount_quiet(void)
         if (!s_sd_1bit_session) { c.bus_4bit = 1; sdcard_set_config(&c); }
     }
     s_sd_fresult = (int)fr;
+    if (fr == FR_NO_FILESYSTEM) s_nofs_seq++;
     s_mounted = (fr == FR_OK);
     if (!s_mounted) f_unmount("0:");
     return s_mounted;
@@ -328,6 +333,51 @@ bool settings_mount(void)
 }
 
 uint32_t settings_mount_seq(void) { return s_mount_seq; }
+
+/* ---- 3.0.0: on-device format ------------------------------------------------- *
+ * Offered only when the card answers but holds no FAT/exFAT file system
+ * (FR_NO_FILESYSTEM: unformatted, NTFS, a Linux format, a damaged boot
+ * sector). A card that doesn't answer is a hardware problem a format
+ * can't fix.                                                            */
+bool settings_card_unformatted(void)
+{
+    return !s_mounted && sdcard_present() && sdcard_ready() &&
+           s_sd_fresult == (int)FR_NO_FILESYSTEM;
+}
+
+uint32_t settings_nofs_seq(void) { return s_nofs_seq; }
+
+bool settings_format_card(void)
+{
+    library_close();
+    f_unmount("0:");
+    s_mounted = false;
+    LBA_t n = sdcard_block_count();
+    MKFS_PARM opt = { 0 };
+    if (n > 67108864u) {                    /* > 32 GiB: SDXC -> exFAT     */
+        opt.fmt = FM_EXFAT;
+        opt.n_fat = 1;
+        /* 32 KB clusters, not the 128 KB a PC picks: each 18.5 KB cover
+         * and index file then costs 32 KB on the card, not 128 KB.       */
+        opt.au_size = 32768;
+    } else {                                /* SDHC/SDSC -> FAT32 (FAT16)  */
+        opt.fmt = FM_FAT32 | FM_FAT;
+        opt.n_fat = 2;
+        opt.au_size = n >= 8388608u ? 32768 : 0;   /* < 4 GiB: automatic  */
+    }
+    /* The data area is aligned to the card's 4 MB erase unit
+     * (disk_ioctl GET_BLOCK_SIZE).                                       */
+    UINT wl = 32768;
+    void *work = malloc(wl);
+    if (!work) { wl = 4096; work = malloc(wl); }
+    if (!work) return false;
+    FRESULT fr = f_mkfs("0:", &opt, work, wl);
+    free(work);
+    if (fr != FR_OK || !settings_mount()) return false;
+    static const char *const dirs[] = { "0:/Music", "0:/Playlists", "0:/Podcasts", "0:/Firmware" };
+    for (unsigned i = 0; i < 4; i++) f_mkdir(dirs[i]);
+    return true;
+}
 
 void settings_apply(void)
 {
@@ -368,6 +418,7 @@ static void apply_kv(const char *k, const char *v)
     else if (!strcmp(k, "repeat"))        s_cfg.repeat = (uint8_t)atoi(v);
     else if (!strcmp(k, "usb_default"))   s_cfg.usb_default = (uint8_t)atoi(v);
     else if (!strcmp(k, "album_art"))     s_cfg.album_art = atoi(v) != 0;
+    else if (!strcmp(k, "auto_organise")) s_cfg.auto_organise = atoi(v) != 0;
     else if (!strcmp(k, "dark_mode"))     s_cfg.dark_mode = atoi(v) != 0;
     else if (!strcmp(k, "sleep_timeout")) s_cfg.sleep_timeout = (uint8_t)atoi(v);
     else if (!strcmp(k, "charge_ma"))     s_cfg.charge_ma = (uint16_t)atoi(v);
@@ -424,6 +475,8 @@ static void apply_kv(const char *k, const char *v)
 static void clamp(void)
 {
     if (s_cfg.volume > 100)   s_cfg.volume = 100;
+    /* 3.0.0: snap to one of the 16 volume steps                          */
+    s_cfg.volume = (uint8_t)((((s_cfg.volume * 16u + 50u) / 100u) * 100u + 8u) / 16u);
     if (s_cfg.contrast > 4)   s_cfg.contrast = 4;
     if (s_cfg.anim_speed > 2) s_cfg.anim_speed = 2;
     if (s_cfg.repeat > 2)     s_cfg.repeat = 0;
@@ -512,6 +565,7 @@ static void write_now(void)
     put("# usb_default: 0 ask, 1 storage, 3 charge only (2.9.5: the USB DAC is gone)\n");
     put("usb_default=%u\n",   s_cfg.usb_default);
     put("album_art=%u\n",     s_cfg.album_art ? 1 : 0);
+    put("auto_organise=%u\n", s_cfg.auto_organise ? 1 : 0);
     put("dark_mode=%u\n",     s_cfg.dark_mode ? 1 : 0);
     put("# sleep_timeout: 0=2min 1=5min 2=10min 3=30min 4=1h 5=never\n");
     put("sleep_timeout=%u\n", s_cfg.sleep_timeout);

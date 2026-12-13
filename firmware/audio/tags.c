@@ -31,28 +31,70 @@ static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0]<<24)|(p[1]<<16)|
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0]|(p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24); }
 static uint32_t syncsafe(const uint8_t *p) { return ((uint32_t)(p[0]&0x7F)<<21)|((p[1]&0x7F)<<14)|((p[2]&0x7F)<<7)|(p[3]&0x7F); }
 
-/* Copy text into out[], reducing UTF-16/UTF-8 to ASCII ('?' for the rest) */
+/* 3.0.0: copy text into out[] as UTF-8 (2.x reduced it to ASCII, every
+ * other character becoming '?'). enc is the ID3 encoding byte: 0 Latin-1,
+ * 1 UTF-16 with BOM, 2 UTF-16BE, 3 UTF-8 (Vorbis / MP4 / Opus are UTF-8).
+ * Never cuts a character in half; control characters are dropped. The
+ * screen draws non-ASCII characters from the glyph file the library
+ * update makes (app/textx.c).                                          */
+static uint32_t put_cp(char *out, uint32_t o, uint32_t cp)
+{
+    if (cp < 0x20 || (cp >= 0xD800 && cp < 0xE000) || cp > 0x10FFFF) return o;
+    uint8_t b[4];
+    uint32_t n;
+    if (cp < 0x80)         { b[0] = (uint8_t)cp; n = 1; }
+    else if (cp < 0x800)   { b[0] = (uint8_t)(0xC0 | (cp >> 6)); b[1] = (uint8_t)(0x80 | (cp & 0x3F)); n = 2; }
+    else if (cp < 0x10000) { b[0] = (uint8_t)(0xE0 | (cp >> 12)); b[1] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F));
+                             b[2] = (uint8_t)(0x80 | (cp & 0x3F)); n = 3; }
+    else                   { b[0] = (uint8_t)(0xF0 | (cp >> 18)); b[1] = (uint8_t)(0x80 | ((cp >> 12) & 0x3F));
+                             b[2] = (uint8_t)(0x80 | ((cp >> 6) & 0x3F)); b[3] = (uint8_t)(0x80 | (cp & 0x3F)); n = 4; }
+    if (o + n > TAG_STR_MAX - 1) return o;
+    memcpy(out + o, b, n);
+    return o + n;
+}
+
 static void put_text(char *out, const uint8_t *src, uint32_t len, uint8_t enc)
 {
-    uint32_t o = 0;
+    uint32_t o = 0, i = 0;
     if (enc == 1 || enc == 2) {                 /* UTF-16 (with/out BOM)  */
-        uint32_t i = 0;
-        bool le = true;
-        if (len >= 2 && src[0] == 0xFF && src[1] == 0xFE) { i = 2; }
+        bool le = (enc == 1);
+        if (len >= 2 && src[0] == 0xFF && src[1] == 0xFE) { i = 2; le = true; }
         else if (len >= 2 && src[0] == 0xFE && src[1] == 0xFF) { i = 2; le = false; }
-        for (; i + 1 < len && o < TAG_STR_MAX - 1; i += 2) {
-            uint16_t c = le ? (uint16_t)(src[i] | (src[i+1] << 8))
-                            : (uint16_t)((src[i] << 8) | src[i+1]);
+        while (i + 1 < len && o < TAG_STR_MAX - 1) {
+            uint32_t c = le ? (uint32_t)(src[i] | (src[i+1] << 8)) : (uint32_t)((src[i] << 8) | src[i+1]);
+            i += 2;
             if (!c) break;
-            out[o++] = (c >= 0x20 && c < 0x7F) ? (char)c : '?';
+            if (c >= 0xD800 && c < 0xDC00 && i + 1 < len) {           /* pair   */
+                uint32_t d = le ? (uint32_t)(src[i] | (src[i+1] << 8)) : (uint32_t)((src[i] << 8) | src[i+1]);
+                if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i += 2; }
+            }
+            uint32_t n = put_cp(out, o, c);
+            if (n == o && c >= 0x20 && !(c >= 0xD800 && c < 0xE000)) break;   /* full */
+            o = n;
         }
-    } else {                                    /* ISO-8859-1 / UTF-8     */
-        for (uint32_t i = 0; i < len && o < TAG_STR_MAX - 1; i++) {
+    } else if (enc == 0) {                      /* ISO-8859-1             */
+        for (; i < len && src[i]; i++) {
+            uint32_t n = put_cp(out, o, src[i]);
+            if (n == o && src[i] >= 0x20) break;
+            o = n;
+        }
+    } else {                                    /* UTF-8                  */
+        while (i < len && src[i]) {
             uint8_t c = src[i];
-            if (!c) break;
-            if (c >= 0x20 && c < 0x7F)      out[o++] = (char)c;
-            else if (c >= 0xC0)             out[o++] = '?';  /* UTF-8 lead */
-            /* continuation bytes dropped                                  */
+            uint32_t cp, n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 :
+                             (c & 0xF8) == 0xF0 ? 4 : 0;
+            if (!n || i + n > len) { i++; continue; }                 /* bad    */
+            cp = n == 1 ? c : n == 2 ? (c & 0x1Fu) : n == 3 ? (c & 0x0Fu) : (c & 0x07u);
+            bool ok = true;
+            for (uint32_t k = 1; k < n; k++) {
+                if ((src[i + k] & 0xC0) != 0x80) { ok = false; break; }
+                cp = (cp << 6) | (src[i + k] & 0x3Fu);
+            }
+            i += ok ? n : 1;
+            if (!ok) continue;
+            uint32_t m = put_cp(out, o, cp);
+            if (m == o && cp >= 0x20) break;                           /* full   */
+            o = m;
         }
     }
     out[o] = '\0';

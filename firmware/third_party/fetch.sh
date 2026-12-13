@@ -58,7 +58,8 @@ if [ ! -f fatfs/ff.c ]; then
 fi
 # ffconf.h: LFN on the static work buffer, UTF-8 API, exFAT (SDXC cards),
 # string functions for settings.txt, single volume, no relative paths,
-# f_chmod (2.9.0: the hidden /.eplayer folder).
+# f_chmod (2.9.0: the hidden /.eplayer folder), f_mkfs (3.0.0: on-device
+# format of a card with no file system).
 sed -i.bak \
     -e 's/^#define FF_USE_LFN[[:space:]].*/#define FF_USE_LFN\t\t1/' \
     -e 's/^#define FF_LFN_UNICODE[[:space:]].*/#define FF_LFN_UNICODE\t2/' \
@@ -72,6 +73,7 @@ sed -i.bak \
     -e 's/^#define FF_FS_NORTC[[:space:]].*/#define FF_FS_NORTC\t\t0/' \
     -e 's/^#define FF_FS_TINY[[:space:]].*/#define FF_FS_TINY\t\t0/' \
     -e 's/^#define FF_USE_CHMOD[[:space:]].*/#define FF_USE_CHMOD\t1/' \
+    -e 's/^#define FF_USE_MKFS[[:space:]].*/#define FF_USE_MKFS\t\t1/' \
     fatfs/ffconf.h && rm -f fatfs/ffconf.h.bak
 
 echo "[3/8] dr_libs (mp3/flac/wav)"
@@ -108,6 +110,12 @@ if [ ! -f helix-aac/aacdec.c ]; then
     sed -i.bak 's/defined(XXXX__arm__)/defined(__arm__)/' helix-aac/assembly.h
     rm -f helix-aac/assembly.h.bak
     rm -rf helix-aac-src
+fi
+# 3.0.0: the ~50 KB SBR (HE-AAC) state is allocated only for HE-AAC
+# streams (AACEnableSBR), and the 'AAC_ENABLE_SBR 0' that still enabled
+# it is made explicit. Applied once; safe to re-run.
+if ! grep -q AACEnableSBR helix-aac/aacdec.c; then
+    (cd helix-aac && patch -p1 -s < ../patches/helix-lazy-sbr.patch)
 fi
 cat > helix-aac/sources.cmake <<'EOF2'
 file(GLOB HELIX_SRC ${TP}/helix-aac/*.c)

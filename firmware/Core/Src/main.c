@@ -38,6 +38,7 @@
 #include "../../app/usb_app.h"
 #include "../../app/fuelgauge.h"
 #include "../../app/library.h"
+#include "../../app/textx.h"
 #include "../../app/artcache.h"
 #include "../../app/fwupdate.h"
 #include "../../app/podcast.h"
@@ -126,6 +127,7 @@ int main(void)
     eink_init();
     /* 2.9.0: the grayscale planner borrows the library's idle build arena */
     eink_gray_set_source(library_arena_lend, library_arena_return);
+    gfx_set_xglyph(textx_glyph);           /* 3.0.0: non-ASCII from the card */
     library_set_arena_reclaim(eink_gray_reclaim);
     artcache_set_yield(art_yield);
     /* 2.8.0: no factory-waveform fallback after a fault any more; the

@@ -3,8 +3,8 @@
  * @brief   Metadata extraction: title/artist/album + embedded album art.
  *
  * Parsers: ID3v2.3/2.4 (mp3/aac), FLAC VORBIS_COMMENT + PICTURE, MP4
- * ilst (m4a), OpusTags. Strings are cut to ASCII (font covers 0x20-0x7E;
- * non-ASCII code points render as '?').
+ * ilst (m4a), OpusTags. 3.0.0: strings are UTF-8 (2.x cut them to ASCII);
+ * the screen draws non-ASCII characters from /.eplayer/glyphs.bin.
  *
  * Album art: tags_read() only finds embedded JPEG/PNG art (ID3 APIC,
  * FLAC PICTURE, MP4 covr). 2.9.0: decoding moved out of playback into the

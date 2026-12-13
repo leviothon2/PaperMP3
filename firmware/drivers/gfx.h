@@ -45,6 +45,12 @@ void gfx_fill_rect(int x, int y, int w, int h, gfx_color_t c);
 void gfx_invert_rect(int x, int y, int w, int h);   /* level -> 3-level    */
 
 /* Text. Returns advance in pixels. Clips at framebuffer edges.           */
+/* 3.0.0: text is UTF-8. Characters outside the built-in ASCII fonts come
+ * from a provider (app/textx.c); without one, or without the glyph, '?'. */
+typedef struct { uint8_t width, advance; const uint8_t *bits; } gfx_xglyph_t;
+typedef bool (*gfx_xglyph_fn)(const font_t *f, uint32_t cp, gfx_xglyph_t *out);
+void     gfx_set_xglyph(gfx_xglyph_fn fn);
+uint32_t gfx_utf8_next(const char **s);        /* decode one, advance       */
 int  gfx_text(const font_t *f, int x, int y, const char *s, gfx_color_t c);
 int  gfx_text_width(const font_t *f, const char *s);
 /* Truncates with ".." if wider than max_w. */

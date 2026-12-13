@@ -50,6 +50,7 @@ dec_format_t dec_format_from_path(const char *p)
            !strcasecmp(d, ".m4a") ? DEC_FMT_M4A : DEC_FMT_UNKNOWN;
 }
 bool library_try_cached(void) { return false; }
+const char *library_playall_path(void) { return NULL; }
 uint32_t library_sig(void) { return 0; }
 uint32_t library_track_count(void) { return 0; }
 bool library_song_az(uint32_t p, uint32_t *t) { (void)p; (void)t; return false; }

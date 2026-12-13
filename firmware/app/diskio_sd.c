@@ -46,7 +46,7 @@ DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
     case CTRL_SYNC:        return RES_OK;   /* sdcard.c writes through   */
     case GET_SECTOR_COUNT: *(LBA_t *)buff = sdcard_block_count(); return RES_OK;
     case GET_SECTOR_SIZE:  *(WORD *)buff  = 512;  return RES_OK;
-    case GET_BLOCK_SIZE:   *(DWORD *)buff = 8;    return RES_OK;
+    case GET_BLOCK_SIZE:   *(DWORD *)buff = 8192; return RES_OK;   /* 3.0.0: 4 MB erase unit, for f_mkfs alignment */
     default:               return RES_PARERR;
     }
 }

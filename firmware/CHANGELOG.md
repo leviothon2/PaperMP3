@@ -1,5 +1,56 @@
 # Changelog
 
+## 3.0.0 (beta) — 2026-12-13
+
+**Not run on the board yet.** Builds with zero warnings in project code. FLASH 487.9 KB with xPack GCC 13.2.1; expect about 496 KB (96 %) with the 2.9.5 toolchain, whose C library is ~8 KB larger. Static RAM 510.9 KB (−5.7 KB), heap 200 KB, stack 48 KB. `check_safety.py`, every host test and the UI simulator pass; the new parts are covered by host tests listed below.
+
+The library format changes (version 4): the first library update after installing rebuilds the index and runs the new check.
+
+### M4A: long songs play
+- **Cause of "No playable music" / another song playing:** minimp4 copied every frame's size, offset, timestamp and duration into the heap — 12–20 bytes per AAC frame. Next to the decoder (29 KB) and its HE-AAC state (50 KB) that left room for about 1.6–2.7 minutes at 44.1 kHz. Longer files failed to open and the player silently moved on to the next song.
+- **New `audio/mp4idx.c`:** parses the moov box once and reads the stsz / stco / co64 / stsc / stts tables from the card through small caches as playback reaches them (~1.7 KB, in the decoder union, not the heap). No length limit. Reads only — nothing is written to the card. Checked on a PC against minimp4 frame by frame (offsets, sizes, timestamps, 300 random seeks) on ffmpeg, faststart, QuickTime and interleaved audio+video files with up to 1,001 chunks.
+- **Timestamps kept:** seeking now goes time → frame through the track's own stts table (exact for any frame layout; ready for scrubbing). minimp4 stays in `third_party` with its timestamp option unchanged but is no longer linked.
+- **Seeks are sample-exact:** one frame of pre-roll before the target, so the first frame after a jump is no longer decoded without its overlap (2.x was wrong for ~17 ms after a seek). PC test: 0 differing samples against continuous decoding.
+- Fragmented (streaming download), Apple Lossless, encrypted and 5.1 files are recognised and named instead of failing in silence.
+
+### Memory
+- **Heap 160 → 200 KB** (`_Min_Heap_Size` 0x32000), from RAM no region owned since 2.9.5. The 48 KB stack reserve is unchanged; 9 KB stays unassigned above it. Measure peak stack use (Opus) on the board before relying on more.
+- **HE-AAC (SBR) state only for HE-AAC:** Helix no longer allocates its ~50 KB SBR state at start-up. It is allocated when the AudioSpecificConfig says HE-AAC (object type 5/29), or when the first frame carries SBR data (implicit HE-AAC: the frame is decoded again with SBR). AAC-LC files use 29 KB of heap instead of 79 KB. Patch: `third_party/patches/helix-lazy-sbr.patch`, applied by `fetch.sh`. `AAC_ENABLE_SBR 0` (which, being tested with `#ifdef`, still enabled SBR) is now written as what it does.
+- **HE-AAC output buffer 2048 → 4096 samples:** stereo HE-AAC writes 2048 samples per channel; 2.x overran the buffer (likely a tick every 23 ms). HE-AAC remains untested on hardware.
+- **One decoder scratch buffer** (9 KB) instead of MP3 9 KB + FLAC 8 KB + WAV 8 KB + M4A seek 2 KB: −18 KB of RAM.
+- **dr_wav replaced** by a small RIFF/WAVE reader in `decoder.c`: −21 KB of flash. PCM 8/16/24/32-bit, float 32/64, WAVE_FORMAT_EXTENSIBLE, any channel count (first two played); bit-exact against ffmpeg in every format. ADPCM, µ-law and A-law are no longer played (the library check lists them).
+
+### Library check (pass / fail)
+- During every library update each file is opened the way the player would open it (for AAC: through the M4A index, with one frame decoded). Files that can't play are **left out of the library and of Play all** — they never show in a list and are never skipped into without a word.
+- A **Library check** screen follows the update when there is anything to report, and only **OK (play)** leaves it: songs in the library; how many can't play, by reason (Apple Lossless, copy-protected, fragmented M4A, over 2 channels, unsupported codec, DSD256, too big for memory, damaged file); songs over the **4096 song / 1024 artist / 1536 album** limits; paths too long or folders too deep for the scan (2.x dropped those silently); playlists over 32, over 4096 songs or with names too long; HE-AAC files (playing, untested); files sorted into folders. **Down** opens the file list (reason + file name, 4 per page).
+- The same problems as last time, already OK'd, don't bring the screen back. An unacknowledged report comes back once per boot on the main menu.
+- On the card (hidden `/.eplayer/`): `problems.txt` (reason<TAB>path, readable on a PC), `report.bin`, `playall.idx` (Play all = songs that passed, in scan order).
+- A song that still fails at play time (damaged after the check, or a playlist entry) is skipped with a message: "Skipped N unplayable songs".
+
+### Japanese and other characters
+- Tags are kept as **UTF-8** (2.x reduced them to ASCII, every other character becoming `?`): ID3 Latin-1 / UTF-16 / UTF-8, Vorbis comments, MP4 and Opus tags. Library names are cut at whole characters.
+- Text is drawn as UTF-8 everywhere (`gfx.c`). ASCII comes from the built-in fonts; any other character from **`/.eplayer/glyphs.bin`**, which the library update generates with exactly the characters used in tags, file names, playlist and podcast names, in all 8 UI sizes (~0.5 KB per character). A 48-glyph cache in RAM (6 KB) keeps redraws off the card. Characters the pack lacks (emoji) still show as `?`.
+- **Font pack:** `tools/gen_fontpack.py` renders ~10,500 characters (Latin-1, Latin Extended-A/B, Greek, Cyrillic, punctuation and symbols, kana, CJK punctuation, fullwidth forms, all JIS X 0208 kanji, the 2,350 KS X 1001 Hangul) from DejaVu Sans Condensed (same metrics as the built-in fonts) and Noto Sans CJK: ~5 MB. `tools/bundle_update.py` appends it to the firmware update file. Nothing is copied to the card by hand: the 3.0 updater flashes only the image part of such a file, and the library update copies the pack out of any bundle in `/Firmware` to `/.eplayer/fontpack.bin` (again whenever a newer pack arrives).
+- First install from 2.9.5: its updater refuses the larger bundle ("Bad size"). Put both files in `/Firmware`, install the plain `.bin`; the next library update finds the pack in the bundle.
+
+### On-device format
+- When a card answers but has no FAT/exFAT file system (`SD: no FAT/exFAT (FR13)`: unformatted, NTFS, a Linux format, a damaged boot sector), the player offers to format it. **Hold play** formats, any other key cancels. A card that doesn't answer is a hardware problem and isn't offered.
+- FAT32 up to 32 GB (FAT16 below 2 GB), exFAT above, data aligned to the card's 4 MB erase unit (`GET_BLOCK_SIZE` now reports it), **32 KB clusters** even on exFAT (a PC picks 128 KB, making every 18.5 KB cover file take 128 KB). Creates `/Music`, `/Playlists`, `/Podcasts`, `/Firmware`. `FF_USE_MKFS 1` (+3.2 KB). PC test: formatted 1 GB, 8 GB, 30 GB and 128 GB images mount with the expected type, cluster size and alignment.
+
+### Sort Music folder
+- **Settings → System → Sort Music folder** (`auto_organise=1`). When on, each library update first moves audio files lying directly in `/Music` to `/Music/<album artist, else artist>/<album>/<file name>` from their tags (Unknown artist / Unknown album when untagged). Files already in folders are not touched.
+- A move is a rename: no data is copied. Folder names are made safe for Windows/macOS (`\ / : * ? " < > |` → `_`, no trailing dots or spaces), cut at whole characters so the path stays under 250 bytes; a taken name gets " (2)"…" (9)". Playlists in `/Playlists` pointing at a moved file are rewritten. Files that can't be moved stay and are listed in the library check.
+
+### Screen and keys
+- **Menu ↔ song is a clean (flashing) refresh** in both directions (Now Playing and its overlays on one side, every other screen on the other). Song to song stays a fast partial update.
+- **Volume in 16 steps** (2.x moved 2 % per press: 50 presses end to end). The level stays 0–100 internally (≈ 4 dB per step in the DAC's 0.5 dB scale) so the sleep-timer fade stays smooth; saved values snap to the nearest step. The volume bar shows the step.
+
+### Tests
+- `tools/host_test/test_library_art.c` extended: the library check hides an Apple Lossless file and lists it, the report waits for OK and stays quiet for the same problems, Play all excludes the file, the font pack is copied out of an update bundle, the glyph file holds exactly the characters in use, and Sort Music folder moves a loose file and rewrites the playlist that pointed at it — all on FatFs over a RAM disk.
+- `tools/ui_sim`: the library check report and its file list, the format offer (cancel and hold), the menu ↔ song full refresh.
+- Also run on a PC during development (not in the repo): `mp4idx.c` against minimp4; the whole `decoder.c` against ffmpeg for MP3, FLAC, Opus, M4A (gapless length exact, seeks) and every WAV format; `f_mkfs` with the 3.0 parameters on disk images; `organise.c` with Japanese tags, unsafe names and collisions.
+
+
 ## 2.9.5 (beta) — 2026-12-04
 
 (There is no 2.9.4.) **Not run on the board yet.** Builds with zero warnings in project code; host tests, UI simulator and `check_safety.py` pass.

@@ -16,6 +16,8 @@
 #define PLAYLIST_DIR "0:/Playlists"
 #define MUSIC_DIR    "0:/Music"
 #define ALLSONGS_IDX "0:/.playall.idx"    /* cached scan results          */
+#define SCANSKIP_DIR  "0:/.eplayer"
+#define SCANSKIP_FILE "0:/.eplayer/scanskip.txt"
 
 static bool     s_open, s_is_scan, s_suspended;
 /* 2.6.0 library views: "@songs:SIG" (all songs A-Z) and
@@ -75,19 +77,58 @@ uint32_t playlist_enumerate(playlist_desc_t *out, uint32_t max)
 
 /* ---- "Play all": recursive scan cached into an index file ----------------- */
 
+/* 3.0.0: what the scan had to leave out is no longer dropped in silence:
+ * it is counted and listed in /.eplayer/scanskip.txt ("reason<TAB>path"),
+ * which the library check folds into its report.                        */
+static FIL      s_skip_f;
+static bool     s_skip_open;
+static uint32_t s_skip_long, s_skip_deep;
+
+static void scan_skip(const char *why, const char *dir, const char *name)
+{
+    if (!s_skip_open) return;
+    f_puts(why, &s_skip_f);
+    f_putc('\t', &s_skip_f);
+    f_puts(dir, &s_skip_f);
+    f_putc('/', &s_skip_f);
+    f_puts(name, &s_skip_f);
+    f_putc('\n', &s_skip_f);
+}
+
+void playlist_scan_skips(uint32_t *too_long, uint32_t *too_deep)
+{
+    *too_long = s_skip_long;
+    *too_deep = s_skip_deep;
+}
+
 static bool scan_dir(FIL *idx, const char *dir_path, int depth)
 {
     DIR dir;
     FILINFO fi;
     char path[PL_PATH_MAX];
 
-    if (depth > 6) return true;            /* bounded recursion            */
+    if (depth > 6) {                       /* bounded recursion            */
+        s_skip_deep++;
+        scan_skip("Folder too deep", dir_path, "");
+        return true;
+    }
     if (f_opendir(&dir, dir_path) != FR_OK) return false;
 
     while (f_readdir(&dir, &fi) == FR_OK && fi.fname[0]) {
         if (fi.fname[0] == '.') continue;
-        if ((unsigned)(strlen(dir_path) + strlen(fi.fname) + 2) > sizeof path)
+        /* exFAT: a name longer than the 255-byte buffer comes back as "?" */
+        if (fi.fname[0] == '?' && !fi.fname[1]) {
+            s_skip_long++;
+            scan_skip("Name too long", dir_path, "?");
             continue;
+        }
+        if ((unsigned)(strlen(dir_path) + strlen(fi.fname) + 2) > sizeof path) {
+            if ((fi.fattrib & AM_DIR) || dec_format_from_path(fi.fname) != DEC_FMT_UNKNOWN) {
+                s_skip_long++;
+                scan_skip("Path too long", dir_path, fi.fname);
+            }
+            continue;
+        }
         strcpy(path, dir_path);
         strcat(path, "/");
         strcat(path, fi.fname);
@@ -110,11 +151,17 @@ bool playlist_build_scan(void)
     diag_step(STEP_PLAYLIST_SCAN);
     if (f_open(&idx, ALLSONGS_IDX, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)
         return false;
+    s_skip_long = s_skip_deep = 0;
+    f_mkdir(SCANSKIP_DIR);
+    (void)f_chmod(SCANSKIP_DIR, AM_HID, AM_HID);
+    s_skip_open = f_open(&s_skip_f, SCANSKIP_FILE, FA_WRITE | FA_CREATE_ALWAYS) == FR_OK;
     DIR d;
     bool have_music = (f_opendir(&d, MUSIC_DIR) == FR_OK);
     if (have_music) f_closedir(&d);
     scan_dir(&idx, have_music ? MUSIC_DIR : "0:", 0);
     f_close(&idx);
+    if (s_skip_open) f_close(&s_skip_f);
+    s_skip_open = false;
     return true;
 }
 
@@ -192,13 +239,21 @@ bool playlist_open(const char *file)
     char path[PL_PATH_MAX];
     if (!file || !file[0]) {
         s_is_scan = true;
-        /* Rebuild the scan cache once per mount, or if it is missing.   */
-        FILINFO fi;
-        if (s_scan_stale || f_stat(ALLSONGS_IDX, &fi) != FR_OK) {
-            if (!playlist_build_scan()) return false;
-            s_scan_stale = false;
+        /* 3.0.0: once the library has been checked on this card, "Play
+         * all" is its list of songs that passed the check (same order as
+         * the scan), so files that can't play are never in it.          */
+        const char *checked = library_playall_path();
+        if (checked) {
+            strcpy(path, checked);
+        } else {
+            /* Rebuild the scan cache once per mount, or if it is missing. */
+            FILINFO fi;
+            if (s_scan_stale || f_stat(ALLSONGS_IDX, &fi) != FR_OK) {
+                if (!playlist_build_scan()) return false;
+                s_scan_stale = false;
+            }
+            strcpy(path, ALLSONGS_IDX);
         }
-        strcpy(path, ALLSONGS_IDX);
     } else {
         s_is_scan = false;
         if (strlen(file) + sizeof PLAYLIST_DIR + 2 > sizeof path) return false;

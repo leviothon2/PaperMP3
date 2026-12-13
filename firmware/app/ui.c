@@ -90,6 +90,9 @@ typedef enum {
     SCR_POWERLAB,                   /* 2.8.0: power features + counters    */
     SCR_LIBBUILD,                   /* 2.9.1: "Updating library", no exit  */
     SCR_EGG,                        /* 2.9.1: developer easter egg         */
+    SCR_LIBREPORT,                  /* 3.0.0: library check - needs OK     */
+    SCR_LIBPROBLEMS,                /* 3.0.0: its list of files            */
+    SCR_FORMAT,                     /* 3.0.0: card has no file system      */
 } screen_t;
 
 typedef enum {
@@ -146,6 +149,7 @@ static screen_t s_return_scr = SCR_MENU_MAIN;   /* after the USB prompt   */
 static screen_t s_np_return  = SCR_MENU_MAIN;   /* back from Now Playing  */
 static bool     s_dirty, s_want_full, s_force_partial, s_status_tick;
 static bool     s_want_real_full;           /* a clean refresh, whatever  */
+static bool     s_drawn_np, s_drawn_known;  /* 3.0.0: last drawn side     */
 static uint32_t s_partials_since_full;
 static uint32_t s_last_refresh;
 static bool     s_codec_ok = true;
@@ -196,6 +200,11 @@ static int      s_np_last_fill = -1;
 static uint8_t  s_gray_pk[GV_W / 4 * GV_H];   /* 2.9.0: packed gray view   */
 static bool     s_np_art_shown;             /* 2.9.1: last Now Playing had art */
 static screen_t s_lib_return;               /* 2.9.1: library update screen */
+static screen_t s_rep_return = SCR_MENU_MAIN;   /* 3.0.0: after the report */
+static uint32_t s_prob_page;
+static bool     s_rep_seen;                 /* shown once this boot        */
+static uint32_t s_fmt_seen_seq;             /* 3.0.0: format offer, per try */
+static screen_t s_fmt_return = SCR_MENU_MAIN;
 static bool     s_lib_excl, s_usb_deferred;
 static uint32_t s_lib_tick;
 static int      s_dev_note = -1;            /* 2.9.1: developer-mode hold   */
@@ -293,6 +302,9 @@ static const char *screen_title(void)
     case SCR_POWERLAB:       return "Power lab";
     case SCR_LIBBUILD:       return "Library";
     case SCR_EGG:            return "Inkblot";
+    case SCR_LIBREPORT:
+    case SCR_LIBPROBLEMS:    return "Library check";
+    case SCR_FORMAT:         return "SD card";
     }
     return "";
 }
@@ -331,7 +343,7 @@ static void draw_volume(int x, int y, int max_w)
     }
     int bw = max_w - 12;
     if (bw > 80) bw = 80;
-    if (bw > 20) gfx_progress_bar(x + 12, y, bw, GFX_BATT_H, settings_get()->volume, 100);
+    if (bw > 20) gfx_progress_bar(x + 12, y, bw, GFX_BATT_H, player_volume_step(), PLAYER_VOL_STEPS);
 }
 
 /* Loop glyph: a closed track with an arrow head (12 x 10).               */
@@ -588,6 +600,14 @@ static void play_error_toast(player_err_t e)
     case PLAYER_ERR_BUSY:          ui_toast("USB in use");          break;
     case PLAYER_ERR_OUTPUT:        ui_toast("Audio output error");  break;
     case PLAYER_ERR_NO_HEADPHONES: ui_toast("Plug in headphones");  break;
+    case PLAYER_ERR_SKIPPED: {
+        char t[40];
+        uint32_t k = player_skipped();
+        snprintf(t, sizeof t, k == 1 ? "Skipped 1 unplayable song" : "Skipped %lu unplayable songs",
+                 (unsigned long)k);
+        ui_toast(t);
+        break;
+    }
     default: ui_toast(settings_mounted() ? "No playable music" : "No SD card"); break;
     }
 }
@@ -972,7 +992,7 @@ typedef enum {
     SEC_TIMER, SET_TIMER_FADE, SET_TIMER_SONG,
     SEC_CONTROLS, SET_QUICK, SET_DOUBLE, SET_ON_PRESS, SET_LONG,
     SEC_POWER, SET_SLEEP, SET_USB, SET_CHARGE, SET_NO_NTC, SET_CHARGER, SET_FUEL,
-    SEC_SYSTEM, SET_LIBRARY, SET_POWERLAB, SET_FIRMWARE, SET_ABOUT, SET_DEV,
+    SEC_SYSTEM, SET_LIBRARY, SET_ORGANISE, SET_POWERLAB, SET_FIRMWARE, SET_ABOUT, SET_DEV,
     SET_ID_COUNT
 } set_id_t;
 
@@ -1074,6 +1094,7 @@ static void settings_row(int idx, row_t *r)
     case SET_FUEL:       row_set(r, "Battery %");      row_val(r, k_on_off[c->fuel_gauge]);    return;
 
     case SET_LIBRARY:    row_set(r, "Rebuild library"); return;
+    case SET_ORGANISE:   row_set(r, "Sort Music folder"); row_val(r, k_on_off[c->auto_organise]); return;
     case SET_POWERLAB:   row_set(r, "Power lab");
                          if (pl_quarantined()) row_val(r, "! check");
                          return;
@@ -1215,6 +1236,10 @@ static void settings_activate(void)
         if (!settings_mounted()) { ui_toast("No SD card"); return; }
         library_rebuild();                      /* the update screen follows */
         return;
+    case SET_ORGANISE:                          /* 3.0.0                    */
+        c->auto_organise = !c->auto_organise;
+        if (c->auto_organise) ui_toast("Sorts at the next library update");
+        break;
     case SET_POWERLAB:
         s_sel = 1; s_top = 0;
         powerlab_open();
@@ -2174,6 +2199,9 @@ static void leave_now_playing(void)
     else back_to_main();
 }
 
+static void libreport_ok(void);
+static void format_run(void);
+
 void ui_handle_button(const btn_event_t *ev)
 {
     s_btn_last = HAL_GetTick();         /* volume indicator timeout       */
@@ -2181,8 +2209,8 @@ void ui_handle_button(const btn_event_t *ev)
     bool vol_ok = s_scr != SCR_SETTING_ADJUST && s_scr != SCR_EQ &&
                   !(s_scr == SCR_USB_ACTIVE && usb_app_storage_owned());
     if (vol_ok) {
-        if (short_or_repeat(ev, BTN_SW4)) { volume_key(-2); return; }
-        if (short_or_repeat(ev, BTN_SW5)) { volume_key(+2); return; }
+        if (short_or_repeat(ev, BTN_SW4)) { volume_key(-1); return; }   /* 3.0.0: */
+        if (short_or_repeat(ev, BTN_SW5)) { volume_key(+1); return; }   /* steps  */
     }
 
     /* Both skip keys held together: the quick menu (Now Playing only).    */
@@ -2199,8 +2227,12 @@ void ui_handle_button(const btn_event_t *ev)
         case SCR_NOW_PLAYING:
             if (settings_get()->quick_key != QK_SKIPS) quick_open();
             return;
+        case SCR_FORMAT:
+            format_run();                       /* 3.0.0: the confirming hold */
+            return;
         case SCR_USB_PROMPT: case SCR_USB_ACTIVE: case SCR_FW_CONFIRM:
         case SCR_QUICK: case SCR_TIMER: case SCR_EGG:
+        case SCR_LIBREPORT: case SCR_LIBPROBLEMS:   /* 3.0.0: only OK leaves */
             return;
         default:
             resume_last();                      /* "play what I had on"    */
@@ -2264,6 +2296,25 @@ void ui_handle_button(const btn_event_t *ev)
         break;
 
     case SCR_LIBBUILD:
+        break;
+
+    case SCR_LIBREPORT:                 /* 3.0.0: only OK leaves          */
+        if (is(ev, BTN_SW1, BTN_EV_SHORT)) libreport_ok();
+        else if (is(ev, BTN_SW2, BTN_EV_SHORT) && library_problem_count()) {
+            s_prob_page = 0;
+            go(SCR_LIBPROBLEMS);
+        }
+        break;
+
+    case SCR_FORMAT:                    /* (the hold is handled above)    */
+        if (ev->type == BTN_EV_SHORT || ev->type == BTN_EV_DOUBLE) go(s_fmt_return);
+        break;
+
+    case SCR_LIBPROBLEMS:
+        if (is(ev, BTN_SW1, BTN_EV_SHORT)) libreport_ok();
+        else if (short_or_repeat(ev, BTN_SW2)) { s_prob_page++; s_dirty = true; }
+        else if (short_or_repeat(ev, BTN_SW3)) { if (s_prob_page) s_prob_page--; s_dirty = true; }
+        else if (is_back(ev)) go(SCR_LIBREPORT);
         break;
 
     case SCR_EGG:
@@ -2387,8 +2438,9 @@ static void draw_libbuild(void)
     gfx_clear(GFX_WHITE);
     draw_status_bar();
     center_text(&font_ui18b, 28, "Updating library", GFX_BLACK);
-    static const char *const k_phase[] = { "Checking files", "Reading songs", "Sorting", "Album art" };
-    center_text(&font_ui14, 56, k_phase[b.phase < 4 ? b.phase : 0], GFX_BLACK);
+    static const char *const k_phase[] = { "Checking files", "Checking songs", "Sorting",
+                                           "Album art", "Text characters", "Sorting Music folder" };
+    center_text(&font_ui14, 56, k_phase[b.phase < 6 ? b.phase : 0], GFX_BLACK);
     if (b.phase == LIB_PHASE_SONGS)
         snprintf(l, sizeof l, "%lu of %lu songs", (unsigned long)b.done, (unsigned long)b.total);
     else if (b.phase == LIB_PHASE_ART)
@@ -2406,6 +2458,129 @@ static void draw_libbuild(void)
         "it got stuck on.",
     };
     for (int i = 0; i < 5; i++) gfx_text(&font_ui11, 8, 118 + i * 15, k_help[i], GFX_BLACK);
+}
+
+/* ---- 3.0.0: library check report ---------------------------------------------------------- */
+
+#define PROB_PER_PAGE 4
+
+static void draw_libreport(void)
+{
+    lib_report_t r;
+    char l[48];
+    gfx_clear(GFX_WHITE);
+    draw_status_bar();
+    if (!library_report(&r)) { draw_message("No report", NULL, NULL); return; }
+    gfx_text(&font_ui18b, 8, 24, "Library check", GFX_BLACK);
+    int y = 50;
+    const int ymax = 166;
+#define REP_LINE(...) do { if (y <= ymax) { snprintf(l, sizeof l, __VA_ARGS__); \
+        gfx_text_ellipsis(&font_ui11, 8, y, 184, l, GFX_BLACK); } y += 14; } while (0)
+    REP_LINE("%lu songs in the library", (unsigned long)r.songs);
+    uint32_t nf = 0;
+    for (unsigned i = 0; i < LIB_R_N; i++) nf += r.fail[i];
+    if (nf) {
+        REP_LINE("%lu can't play (hidden):", (unsigned long)nf);
+        for (unsigned i = 0; i < LIB_R_N; i++)
+            if (r.fail[i]) REP_LINE("  %s: %lu", library_reason_text(i), (unsigned long)r.fail[i]);
+    }
+    if (r.over_songs)   REP_LINE("%lu over the 4096 song limit", (unsigned long)r.over_songs);
+    if (r.over_artists) REP_LINE("%lu over the 1024 artist limit", (unsigned long)r.over_artists);
+    if (r.over_albums)  REP_LINE("%lu over the 1536 album limit", (unsigned long)r.over_albums);
+    if (r.path_long)    REP_LINE("%lu with too long a path", (unsigned long)r.path_long);
+    if (r.path_deep)    REP_LINE("%lu folders too deep (> 6)", (unsigned long)r.path_deep);
+    if (r.lists_over)   REP_LINE("%lu playlists over the 32 limit", (unsigned long)r.lists_over);
+    if (r.list_entries_over) REP_LINE("%lu playlists over 4096 songs", (unsigned long)r.list_entries_over);
+    if (r.list_name_long)    REP_LINE("%lu playlist names too long", (unsigned long)r.list_name_long);
+    if (r.he_aac)       REP_LINE("%lu HE-AAC (untested, playing)", (unsigned long)r.he_aac);
+    if (r.organised || r.organise_failed)
+        REP_LINE("%lu sorted into folders, %lu not", (unsigned long)r.organised,
+                 (unsigned long)r.organise_failed);
+#undef REP_LINE
+    if (y > ymax + 14) gfx_text(&font_ui11, 8, ymax + 14 - 14, "... see Details", GFX_DARK);
+    gfx_fill_rect(0, 182, 200, 18, GFX_BLACK);
+    gfx_text(&font_ui11, 6, 184, "play = OK", GFX_WHITE);
+    if (library_problem_count())
+        gfx_text(&font_ui11, 200 - 6 - gfx_text_width(&font_ui11, "down = details"), 184,
+                 "down = details", GFX_WHITE);
+}
+
+static void draw_libproblems(void)
+{
+    char why[40], path[PL_PATH_MAX], l[32];
+    uint32_t n = library_problem_count();
+    uint32_t pages = n ? (n + PROB_PER_PAGE - 1) / PROB_PER_PAGE : 1;
+    if (s_prob_page >= pages) s_prob_page = pages - 1;
+    gfx_clear(GFX_WHITE);
+    draw_status_bar();
+    snprintf(l, sizeof l, "Files  %lu/%lu", (unsigned long)(s_prob_page + 1), (unsigned long)pages);
+    gfx_text(&font_ui14, 8, 22, l, GFX_BLACK);
+    for (uint32_t i = 0; i < PROB_PER_PAGE; i++) {
+        int y = 42 + (int)i * 35;
+        if (!library_problem(s_prob_page * PROB_PER_PAGE + i, why, sizeof why, path, sizeof path)) break;
+        const char *base = strrchr(path, '/');
+        gfx_text_ellipsis(&font_ui11, 8, y, 184, why, GFX_DARK);
+        gfx_text_ellipsis(&font_ui14, 8, y + 13, 184, base ? base + 1 : path, GFX_BLACK);
+    }
+    gfx_fill_rect(0, 182, 200, 18, GFX_BLACK);
+    gfx_text(&font_ui11, 6, 184, "play = OK", GFX_WHITE);
+    gfx_text(&font_ui11, 200 - 6 - gfx_text_width(&font_ui11, "up/down = page"), 184,
+             "up/down = page", GFX_WHITE);
+}
+
+/* ---- 3.0.0: format a card that has no file system -------------------------------------------- */
+
+static void draw_format(void)
+{
+    gfx_clear(GFX_WHITE);
+    draw_status_bar();
+    gfx_text(&font_ui18b, 8, 24, "Card can't be read", GFX_BLACK);
+    static const char *const k[] = {
+        "It has no FAT32 / exFAT file",
+        "system, or it is damaged.",
+        "Format it here? Everything",
+        "on the card is erased.",
+    };
+    for (int i = 0; i < 4; i++) gfx_text(&font_ui11, 8, 54 + i * 15, k[i], GFX_BLACK);
+    gfx_fill_rect(8, 126, 184, 30, GFX_BLACK);
+    int w = gfx_text_width(&font_ui14, "Hold play to format");
+    gfx_text(&font_ui14, (200 - w) / 2, 126 + (30 - font_ui14.height) / 2,
+             "Hold play to format", GFX_WHITE);
+    center_text(&font_ui11, 166, "any other key = cancel", GFX_BLACK);
+}
+
+static void format_run(void)
+{
+    gfx_clear(GFX_WHITE);
+    draw_status_bar();
+    center_text(&font_ui18b, 80, "Formatting...", GFX_BLACK);
+    center_text(&font_ui11, 110, "Don't remove the card", GFX_DARK);
+    eink_gray_view(NULL, 0, 0, 0, 0);
+    eink_refresh_partial();
+    eink_settle();
+    bool ok = settings_format_card();
+    s_nlists = playlist_enumerate(s_lists, PL_MAX_LISTS);
+    s_sel = s_top = 0;
+    go(SCR_MENU_MAIN);
+    s_want_real_full = true;
+    ui_toast(ok ? "Card formatted" : "Format failed");
+}
+
+static void libreport_show(screen_t ret)
+{
+    s_rep_return = ret;
+    s_rep_seen = true;
+    go(SCR_LIBREPORT);
+}
+
+static void libreport_ok(void)
+{
+    library_report_ack();
+    screen_t r = s_rep_return;
+    if (np_family(r)) r = player_state() != PLAYER_STOPPED ? SCR_NOW_PLAYING : SCR_MENU_MAIN;
+    if (r == SCR_BROWSE && s_nav_n && library_ready()) browse_load();
+    if (r == SCR_MENU_SETTINGS) settings_build();
+    go(r);
 }
 
 static void libbuild_enter(void)
@@ -2432,6 +2607,7 @@ static void libbuild_leave(void)
     go(r);
     s_want_real_full = true;
     ui_toast(library_state() == LIB_READY ? "Library updated" : "Library update failed");
+    if (library_report_pending()) libreport_show(r);    /* 3.0.0: needs OK */
     if (s_usb_deferred) { s_usb_deferred = false; ui_show_usb_prompt(); }
 }
 
@@ -2666,6 +2842,17 @@ void ui_poll(void)
 
     /* 2.9.1: the library update screen.                                  */
     if (!s_lib_excl && library_wants_exclusive() && !usb_app_busy()) libbuild_enter();
+    /* 3.0.0: a card that answers but has no file system: offer a format,
+     * once per mount attempt.                                            */
+    if (!s_lib_excl && settings_nofs_seq() != s_fmt_seen_seq && settings_card_unformatted() &&
+        !usb_app_busy() && s_scr != SCR_FORMAT && s_scr != SCR_USB_PROMPT && s_scr != SCR_USB_ACTIVE) {
+        s_fmt_seen_seq = settings_nofs_seq();
+        s_fmt_return = s_scr;
+        go(SCR_FORMAT);
+    }
+    /* 3.0.0: a check report not yet OK'd comes back once per boot.       */
+    if (!s_lib_excl && !s_rep_seen && s_scr == SCR_MENU_MAIN && library_report_pending())
+        libreport_show(SCR_MENU_MAIN);
     if (s_lib_excl) {
         if (!library_busy()) libbuild_leave();
         else if (now - s_lib_tick >= 1500u) {
@@ -2805,6 +2992,9 @@ void ui_poll(void)
     case SCR_ABOUT:          draw_about();                             break;
     case SCR_LIBBUILD:       draw_libbuild();                          break;
     case SCR_EGG:            draw_egg();                               break;
+    case SCR_LIBREPORT:      draw_libreport();                         break;
+    case SCR_LIBPROBLEMS:    draw_libproblems();                       break;
+    case SCR_FORMAT:         draw_format();                            break;
     }
 
     gray_view_update();
@@ -2815,6 +3005,17 @@ void ui_poll(void)
         s_tc_t0 = HAL_GetTick();
         s_tc_settling = true;
     }
+    /* 3.0.0: moving between a menu and a song (Now Playing and its
+     * overlays) is a clean, flashing refresh: the two layouts share few
+     * pixels and partial updates left heavy ghosting. Song to song stays
+     * a fast partial update.                                            */
+    bool np_now = np_family(s_scr);
+    if (s_drawn_known && np_now != s_drawn_np) {
+        s_want_real_full = true;
+        s_force_partial = false;
+    }
+    s_drawn_np = np_now;
+    s_drawn_known = true;
     do_refresh();
     s_last_refresh = HAL_GetTick();
 }

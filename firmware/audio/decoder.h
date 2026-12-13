@@ -10,7 +10,7 @@
  *   .mp3          dr_mp3
  *   .flac         dr_flac
  *   .wav          dr_wav
- *   .m4a/.mp4     minimp4 demux + Helix AAC
+ *   .m4a/.mp4     mp4idx (tables read from the card) + Helix AAC
  *   .aac          Helix AAC (ADTS)
  *   .opus/.ogg    minimal Ogg page demux (ogg_min.c) + libopus
  *
@@ -46,5 +46,12 @@ uint32_t dec_read(int32_t *pcm, uint32_t max_frames);
 bool dec_seek_ms(uint32_t ms);
 uint32_t dec_tell_ms(void);
 void dec_close(void);
+
+/* 3.0.0 library check: open (and for AAC decode one frame), then close.
+ * Skips slow whole-file scans. Must not be called while a track is open.
+ * dec_last_error() says why the last open failed.                        */
+bool dec_probe(const char *path);
+const char *dec_last_error(void);
+bool        dec_last_was_he(void);   /* HE-AAC (SBR): untested on hardware */
 
 #endif /* DECODER_H */

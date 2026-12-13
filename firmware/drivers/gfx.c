@@ -110,11 +110,44 @@ void gfx_invert_rect(int x, int y, int w, int h)
 
 /* ---- text ------------------------------------------------------------- */
 
-static const font_glyph_t *glyph(const font_t *f, char ch)
+/* 3.0.0: strings are UTF-8. ASCII comes from the built-in fonts; any
+ * other character from the glyph provider (app/textx.c: the glyph file
+ * the library update made), or '?' when it has none.                    */
+static gfx_xglyph_fn s_xglyph;
+
+void gfx_set_xglyph(gfx_xglyph_fn fn) { s_xglyph = fn; }
+
+uint32_t gfx_utf8_next(const char **ps)
 {
-    uint8_t c = (uint8_t)ch;
-    if (c < f->first || c > f->last) c = '?';
-    return &f->glyphs[c - f->first];
+    const uint8_t *s = (const uint8_t *)*ps;
+    uint8_t c = s[0];
+    uint32_t cp, n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 :
+                     (c & 0xF8) == 0xF0 ? 4 : 0;
+    if (!n) { *ps += 1; return '?'; }
+    cp = n == 1 ? c : n == 2 ? (c & 0x1Fu) : n == 3 ? (c & 0x0Fu) : (c & 0x07u);
+    for (uint32_t k = 1; k < n; k++) {
+        if ((s[k] & 0xC0) != 0x80) { *ps += k; return '?'; }   /* cut off */
+        cp = (cp << 6) | (s[k] & 0x3Fu);
+    }
+    *ps += n;
+    return cp;
+}
+
+typedef struct { int w, adv, stride; const uint8_t *bm; } gl_t;
+
+static void glyph(const font_t *f, uint32_t cp, gl_t *g)
+{
+    if (cp >= 0x80 && s_xglyph) {
+        gfx_xglyph_t x;
+        if (s_xglyph(f, cp, &x)) {
+            g->w = x.width; g->adv = x.advance; g->stride = (x.width + 7) / 8; g->bm = x.bits;
+            return;
+        }
+    }
+    uint8_t c = (cp >= f->first && cp <= f->last) ? (uint8_t)cp : '?';
+    const font_glyph_t *fg = &f->glyphs[c - f->first];
+    g->w = fg->width; g->adv = fg->advance; g->stride = (fg->width + 7) / 8;
+    g->bm = &f->bitmaps[fg->offset];
 }
 
 int gfx_text(const font_t *f, int x, int y, const char *s, gfx_color_t c)
@@ -123,15 +156,14 @@ int gfx_text(const font_t *f, int x, int y, const char *s, gfx_color_t c)
      * its pixels and becomes unreadable; secondary text is drawn solid.  */
     if (c == GFX_DARK) c = GFX_BLACK;
     int x0 = x;
-    for (; *s; s++) {
-        const font_glyph_t *g = glyph(f, *s);
-        int stride = (g->width + 7) / 8;
-        const uint8_t *bm = &f->bitmaps[g->offset];
+    gl_t g;
+    while (*s) {
+        glyph(f, gfx_utf8_next(&s), &g);
         for (int row = 0; row < f->height; row++)
-            for (int col = 0; col < g->width; col++)
-                if (bm[row * stride + (col >> 3)] & (0x80u >> (col & 7)))
+            for (int col = 0; col < g.w; col++)
+                if (g.bm[row * g.stride + (col >> 3)] & (0x80u >> (col & 7)))
                     gfx_pixel(x + col, y + row, c);
-        x += g->advance;
+        x += g.adv;
     }
     return x - x0;
 }
@@ -139,7 +171,8 @@ int gfx_text(const font_t *f, int x, int y, const char *s, gfx_color_t c)
 int gfx_text_width(const font_t *f, const char *s)
 {
     int w = 0;
-    for (; *s; s++) w += glyph(f, *s)->advance;
+    gl_t g;
+    while (*s) { glyph(f, gfx_utf8_next(&s), &g); w += g.adv; }
     return w;
 }
 
@@ -151,13 +184,17 @@ void gfx_text_ellipsis(const font_t *f, int x, int y, int max_w,
         return;
     }
     int dots = gfx_text_width(f, "..");
-    char buf[64];
+    char buf[96];
     int  n = 0, w = 0;
-    for (; s[n] && n < (int)sizeof buf - 1; n++) {
-        int a = glyph(f, s[n])->advance;
-        if (w + a > max_w - dots) break;
-        w += a;
-        buf[n] = s[n];
+    gl_t g;
+    while (s[n]) {                              /* whole characters only  */
+        const char *p = s + n;
+        glyph(f, gfx_utf8_next(&p), &g);
+        int len = (int)(p - (s + n));
+        if (w + g.adv > max_w - dots || n + len >= (int)sizeof buf) break;
+        memcpy(buf + n, s + n, (size_t)len);
+        n += len;
+        w += g.adv;
     }
     buf[n] = '\0';
     x += gfx_text(f, x, y, buf, c);
