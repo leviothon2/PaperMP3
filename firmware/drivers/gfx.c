@@ -232,7 +232,10 @@ void gfx_blit_gray_dither(int x, int y, int w, int h, const uint8_t *gray)
             int q, e;
             q = (v >= 128) ? 3 : 0;                 /* plain 1-bit F-S     */
             e = v - (q ? 255 : 0);
-            gfx_pixel(x + i, y + j, lvl[q]);
+            /* 3.1.0: album art keeps its own tones in dark mode - written
+             * past map(), which would invert it with the rest.           */
+            if ((unsigned)(x + i) < W && (unsigned)(y + j) < H)
+                px_raw(x + i, y + j, lvl[q]);
             carry        = (int16_t)((e * 7) / 16); /* right               */
             next[i]     += (int16_t)((e * 3) / 16); /* down-left           */
             next[i + 1] += (int16_t)((e * 5) / 16); /* down                */
@@ -300,8 +303,8 @@ void gfx_gray_view_fn(uint8_t *packed, int vx, int vy, int vw, int vh,
             if (v > 255) v = 255;
             int q = (v + 42) / 85;                      /* 0 black .. 3 white */
             int e = v - q * 85;
+            /* 3.1.0: not inverted in dark mode - a cover keeps its tones */
             unsigned code = (unsigned)(3 - q);          /* 0 white .. 3 black */
-            if (s_invert) code = 3u - code;
             pk_put(packed, stride, ax - vx + i, ay - vy + j, code);
             cur[i + 1 + d] += (int16_t)(e * 7 / 16);
             nxt[i + 1 - d] += (int16_t)(e * 3 / 16);

@@ -48,11 +48,21 @@ extern volatile bool g_sd_cd_changed;
  * default (2.7.1: 30 s; the DAC draws ~26 mW for all of that time).      */
 #define PAUSE_OUTPUT_OFF_MS  pl_pause_off_ms()
 #define STALL_MS              1500u  /* PLAYING but the DAC takes nothing  */
+/* 3.1.0: one pump call decodes for at most this long, so the main loop
+ * (keys, screen, the clock switch) always gets its turn. 3.0's pump ran
+ * until the ring was half full: a podcast at 1.5x on the 48 MHz clock
+ * could never get there, so it never returned - the clock never went up,
+ * the audio broke up and the keys were dead.                              */
+#define PUMP_SLICE_MS            8u
+/* 3.1.0: decoded ahead, with the DAC held silent, before a start is heard */
+#define PRIME_MS               150u
+#define PRIME_MAX_MS           400u
 
 static player_state_t s_state = PLAYER_STOPPED;
 static track_tags_t   s_tags;
 static uint8_t        s_art[ART_SIZE * ART_SIZE];   /* 2.9.0: 130x130 */
 static bool           s_has_art;
+static uint32_t       s_art_key;            /* 3.1.0: album key of s_art  */
 static player_timing_t s_tl;                /* 2.9.0: last track change   */
 static dec_info_t     s_dinfo;
 static dsd_info_t     s_dsdinfo;
@@ -96,6 +106,8 @@ static uint32_t       s_fade_t;
 
 static void fade_restore(void);
 static void timer_fire(void);
+static bool pump(void);
+static bool decode_needs_boost(void);
 static void timer_poll(uint32_t now);
 
 static void changed(bool track)
@@ -142,6 +154,8 @@ void player_speed_changed(void)
 
 static void close_decoder(void)
 {
+    /* 3.1.0: save the episode's seek map - unless the card has gone     */
+    if (s_is_pod && s_track_open) podcast_detach(sdcard_ready());
     dec_close();
     dsd_close();
     ts_end();
@@ -170,8 +184,8 @@ static void read_tags_art(void)
     uint32_t t0 = HAL_GetTick();
     tags_read(s_path, &s_tags, NULL);
     uint32_t t1 = HAL_GetTick();
-    s_has_art = settings_get()->album_art &&
-                artcache_load(artcache_key_for(&s_tags, s_path), s_art);
+    s_art_key = artcache_key_for(&s_tags, s_path);
+    s_has_art = settings_get()->album_art && artcache_load(s_art_key, s_art);
     s_tags.has_art = s_has_art;
     s_tl.tags_ms = t1 - t0;
     s_tl.art_ms  = HAL_GetTick() - t1;
@@ -185,7 +199,8 @@ const player_timing_t *player_timing(void) { return &s_tl; }
 bool player_reload_art(void)
 {
     if (!s_track_open || s_has_art || !settings_get()->album_art || s_tags_pending) return false;
-    s_has_art = artcache_load(artcache_key_for(&s_tags, s_path), s_art);
+    s_art_key = artcache_key_for(&s_tags, s_path);
+    s_has_art = artcache_load(s_art_key, s_art);
     s_tags.has_art = s_has_art;
     return s_has_art;
 }
@@ -217,7 +232,33 @@ static bool open_track(uint32_t pos, bool with_tags)
     }
     s_track_open = true;
     s_tl.open_ms = HAL_GetTick() - t_open;
+    if (s_is_pod) {
+        /* 3.1.0: the saved seek map (a resume deep into a long MP3 starts
+         * from a nearby frame), and the speed change - 3.0 set that up
+         * only in load_track, so after sleep or a library update the
+         * episode played at 1.0x with the screen saying otherwise.        */
+        podcast_attach(s_path);
+        stretch_setup();
+    }
     return true;
+}
+
+/* 3.1.0: before a start (or a jump) is heard: the full clock if the
+ * decode is heavy (podcasts always), then PRIME_MS decoded with the DAC
+ * held on silence - a cold start no longer opens with dropouts.         */
+static void prime_output(void)
+{
+    if (pipe_mode() == PIPE_IDLE || !s_track_open) return;
+    if (decode_needs_boost()) power_boost_now();
+    pipe_hold(true);
+    uint32_t t0 = HAL_GetTick();
+    while (pipe_buffered_ms() < PRIME_MS && HAL_GetTick() - t0 < PRIME_MAX_MS) {
+        uint32_t before = pipe_fill_frames();
+        if (pump() || pipe_fill_frames() == before) break;
+    }
+    pipe_hold(false);
+    s_last_consumed = pipe_consumed();
+    s_last_progress = HAL_GetTick();
 }
 
 static bool start_output(void)
@@ -229,6 +270,7 @@ static bool start_output(void)
         cs43131_set_volume(settings_get()->volume);
         s_out_dsd  = s_is_dsd;
         s_out_rate = s_is_dsd ? (uint32_t)s_dsdinfo.rate : s_dinfo.sample_rate;
+        prime_output();
     }
     s_last_consumed = pipe_consumed();
     s_last_progress = HAL_GetTick();
@@ -279,8 +321,7 @@ static bool reuse_or_start_output(void)
         pipe_flush();
         if (pipe_paused()) pipe_pause(false);
         cs43131_set_volume(settings_get()->volume);
-        s_last_consumed = pipe_consumed();
-        s_last_progress = HAL_GetTick();
+        prime_output();
         return true;
     }
     pipe_stop();
@@ -446,6 +487,9 @@ void player_toggle_pause(void)
                 return;
             }
         } else {
+            /* 3.1.0: a jump made while paused emptied the ring: refill it
+             * before the DAC is unmuted                                   */
+            if (pipe_fill_frames() == 0) prime_output();
             pipe_pause(false);
         }
         s_last_consumed = pipe_consumed();
@@ -473,6 +517,35 @@ void player_prev(void)
     uint32_t prev = s_track_pos ? s_track_pos - 1
                   : (settings_get()->repeat == 1 ? n - 1 : 0);
     load_track(prev);
+}
+
+/* 3.1.0: jump within the song (podcasts: +30 s / -10 s on the skip keys).
+ * Past the end of an episode it goes to its last seconds, so it finishes
+ * and counts as listened the usual way.                                  */
+bool player_seek_rel(int32_t delta_ms)
+{
+    if (s_state == PLAYER_STOPPED || !s_track_open || s_gap_wait) return false;
+    uint32_t pos = player_pos_ms(), len = player_len_ms();
+    int64_t t = (int64_t)pos + delta_ms;
+    if (t < 0) t = 0;
+    if (len && t > (int64_t)len - 2000) {
+        if (delta_ms > 0 && (int64_t)pos >= (int64_t)len - 2000) return false;   /* already there */
+        t = len > 2000u ? (int64_t)len - 2000 : 0;
+    }
+    diag_step(STEP_SEEK);
+    if (!seek_ms((uint32_t)t)) return false;
+    if (pipe_mode() != PIPE_IDLE) {
+        pipe_flush();
+        if (s_state == PLAYER_PLAYING) prime_output();
+    }
+    s_resume_ms = (uint32_t)t;
+    if (s_is_pod) {
+        podcast_note(s_path, player_pos_ms(), len, false);
+        s_pod_note_t = HAL_GetTick();
+    }
+    remember_position(player_pos_ms());
+    changed(false);
+    return true;
 }
 
 void player_stop(void)
@@ -515,6 +588,7 @@ void player_volume_delta(int8_t d)
 player_state_t player_state(void) { return s_state; }
 const track_tags_t *player_tags(void) { return &s_tags; }
 const uint8_t *player_art(void) { return s_has_art ? s_art : NULL; }
+uint32_t player_art_key(void) { return s_has_art ? s_art_key : 0; }
 uint32_t player_track_pos(void) { return s_track_pos; }
 const char *player_playlist_file(void) { return s_playlist_file; }
 bool player_shuffled(void) { return s_shuffle; }
@@ -535,7 +609,8 @@ uint32_t player_pos_ms(void)
     uint32_t b = pipe_buffered_ms();           /* decoded, not yet heard  */
     if (ts_active()) {
         /* Buffered audio is in output time; the episode moves faster.    */
-        b = b * settings_speed_x100(settings_get()->pod_speed) / 100u +
+        uint32_t out = b + ts_pending_out() * 1000u / s_dinfo.sample_rate;   /* 3.1.0 */
+        b = out * settings_speed_x100(settings_get()->pod_speed) / 100u +
             ts_pending_in() * 1000u / s_dinfo.sample_rate;
     }
     return t > b ? t - b : 0;
@@ -614,8 +689,10 @@ static bool pump(void)
 {
     static int32_t pcm[512 * 2];
     if (!s_track_open) return false;
+    const uint32_t t0 = HAL_GetTick();
+#define SLICE_OVER() (HAL_GetTick() - t0 >= PUMP_SLICE_MS)   /* 3.1.0 */
     if (s_is_dsd) {
-        while (pipe_hungry() && pipe_writable_frames() >= 512) {
+        while (pipe_hungry() && pipe_writable_frames() >= 512 && !SLICE_OVER()) {
             uint32_t n = dsd_read_dop(pcm, 512);
             if (!n) return true;
             pipe_push_dop(pcm, n);
@@ -623,7 +700,7 @@ static bool pump(void)
     } else if (ts_active()) {
         /* Podcast at a speed other than 1.0x: decoder -> stretcher -> ring. */
         for (;;) {
-            if (!pipe_hungry()) break;
+            if (!pipe_hungry() || SLICE_OVER()) break;
             uint32_t room = pipe_max_input_frames();
             if (room < 64) break;
             uint32_t m = ts_pull(pcm, room > 512 ? 512 : room);
@@ -637,7 +714,7 @@ static bool pump(void)
         }
     } else {
         for (;;) {
-            if (!pipe_hungry()) break;
+            if (!pipe_hungry() || SLICE_OVER()) break;
             uint32_t want = pipe_max_input_frames();
             if (want < 64) break;                /* ring nearly full      */
             if (want > 512) want = 512;
@@ -646,6 +723,7 @@ static bool pump(void)
             pipe_push_pcm(pcm, n);
         }
     }
+#undef SLICE_OVER
     return false;
 }
 
@@ -780,7 +858,9 @@ void player_set_loop(bool on)
 uint32_t player_queue_count(void)
 {
     uint32_t n = playlist_count();
-    if (s_state == PLAYER_STOPPED || s_track_pos + 1u >= n) return 0;
+    /* 3.1.0: no "Up next" for an episode - another one is picked from the
+     * Podcasts list (back, then choose).                                  */
+    if (s_state == PLAYER_STOPPED || s_is_pod || s_track_pos + 1u >= n) return 0;
     return n - s_track_pos - 1u;
 }
 
@@ -938,8 +1018,16 @@ void player_poll(void)
  * ring run low on this track.                                            */
 bool player_needs_boost(void)
 {
-    if (s_state != PLAYER_PLAYING) return false;
-    if (s_gov_boost || s_is_dsd || ts_active()) return true;
+    return s_state == PLAYER_PLAYING && decode_needs_boost();
+}
+
+/* 3.1.0: the same, whatever the state (prime_output runs before PLAYING).
+ * Podcasts always run at 160 MHz: the speed change, seeks through long
+ * files, and the decode all at once.                                      */
+static bool decode_needs_boost(void)
+{
+    if (!s_track_open) return false;
+    if (s_gov_boost || s_is_dsd || ts_active() || s_is_pod) return true;
     if (pipe_mode() != PIPE_IDLE && !pipe_bit_perfect()) return true;
     if (s_dinfo.sample_rate > 48000u) return true;
     dec_format_t f = dec_format_from_path(s_path);

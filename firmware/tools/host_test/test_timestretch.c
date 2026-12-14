@@ -19,7 +19,7 @@ static void gen(int32_t *b, int n, int rate, long t0) {
 int main(void) {
     int fails = 0;
     static const int rates[] = { 22050, 44100, 48000 };
-    static const int speeds[] = { 80, 120, 150, 175, 200 };
+    static const int speeds[] = { 80, 105, 115, 120, 150, 175, 200 };   /* 3.1.0: 1.05, 1.15 */
     for (unsigned r = 0; r < 3; r++) for (unsigned s = 0; s < 5; s++) {
         int rate = rates[r], sp = speeds[s];
         if (!ts_begin(rate, sp)) { printf("FAIL begin\n"); return 1; }

@@ -55,6 +55,12 @@ uint32_t library_sig(void) { return 0; }
 uint32_t library_track_count(void) { return 0; }
 bool library_song_az(uint32_t p, uint32_t *t) { (void)p; (void)t; return false; }
 bool library_track_path(uint32_t i, char *p, uint32_t l) { (void)i; (void)p; (void)l; return false; }
+/* 3.1.0: the decoder's MP3 seek map, as podcast.c saves and restores it   */
+static uint8_t  fake_map[64] = "MAPDATA-0123456789";
+static uint32_t fake_changes, fake_imported;
+uint32_t dec_seekmap_export(void *b, uint32_t max) { if (max < 20) return 0; memcpy(b, fake_map, 20); return 20; }
+bool dec_seekmap_import(const void *b, uint32_t len) { fake_imported = len == 20 && !memcmp(b, fake_map, 20); return fake_imported; }
+uint32_t dec_seekmap_changes(void) { return fake_changes; }
 
 /* ---- helpers ---- */
 static void put(const char *path, const char *text)
@@ -197,6 +203,59 @@ int main(void)
     podcast_note(want[2], 120000, 2400000, false);         /* listening again un-finishes it */
     podcast_progress(want[2], &pg);
     CHECK(pg.state == POD_STARTED, "replay");
+
+    /* ---- 3.1.0: a record file per episode ---- */
+    tick += 30000; podcast_poll();
+    FILINFO fi;
+    DIR dd; uint32_t nfiles = 0;
+    if (f_opendir(&dd, "0:/.eplayer/pod") == FR_OK) { while (f_readdir(&dd, &fi) == FR_OK && fi.fname[0]) nfiles++; f_closedir(&dd); }
+    CHECK(nfiles == 3, "record files: %u", (unsigned)nfiles);
+    /* no 200-episode limit: 250 more records, the first ones still there   */
+    for (int i = 0; i < 250; i++) {
+        char p[64]; snprintf(p, sizeof p, "0:/Podcasts/gone/x%03d.mp3", i);
+        podcast_note(p, 100000u + (uint32_t)i * 1000u, 3600000, false);
+    }
+    podcast_flush();
+    podcast_card_changed(); mount_seq++;
+    CHECK(podcast_refresh() == 5, "list after many records");
+    podcast_progress(want[0], &pg);
+    CHECK(pg.state == POD_STARTED && pg.pos_ms == 600000, "first episode kept after 250 more (%u)", (unsigned)pg.pos_ms);
+    podcast_progress("0:/Podcasts/gone/x007.mp3", &pg);
+    CHECK(pg.state == POD_STARTED && pg.pos_ms == 107000, "record 7 of 250: %u", (unsigned)pg.pos_ms);
+    /* the seek map goes in with the position and comes back on attach      */
+    podcast_attach(want[3]);
+    fake_changes = 5;
+    podcast_note(want[3], 900000, 3600000, false);
+    podcast_detach(true);
+    fake_imported = 0;
+    podcast_attach(want[3]);
+    CHECK(fake_imported, "seek map not restored");
+    podcast_detach(true);
+    /* renamed on a PC: the record follows the file (same size)             */
+    put("0:/Podcasts/zeta 03.mp3", "renamed-episode-bytes");
+    podcast_note(want[4], 777000, 3600000, false);       /* want[4] = zeta 03 */
+    podcast_flush();
+    CHECK(f_rename("0:/Podcasts/zeta 03.mp3", "0:/Podcasts/Show B/zeta 03 (moved).mp3") == FR_OK, "rename");
+    podcast_card_changed(); mount_seq++;
+    CHECK(podcast_refresh() == 5, "list after the rename");
+    podcast_progress("0:/Podcasts/Show B/zeta 03 (moved).mp3", &pg);
+    CHECK(pg.state == POD_STARTED && pg.pos_ms == 777000, "renamed episode lost its place: %d %u", pg.state, (unsigned)pg.pos_ms);
+    /* 2.x podcasts.dat is converted once                                   */
+    {
+        struct { uint32_t hash, pos, len, flags; } r = { 0, 444000, 1000000, 0 };
+        const char *p = "0:/Podcasts/old one.mp3";
+        uint32_t h = 2166136261u;
+        for (const char *c = p; *c; c++) { char ch = *c; if (ch >= 'A' && ch <= 'Z') ch += 32; h = (h ^ (uint8_t)ch) * 16777619u; }
+        r.hash = h;
+        FIL f; UINT bw;
+        f_open(&f, "0:/.eplayer/podcasts.dat", FA_WRITE | FA_CREATE_ALWAYS); f_write(&f, &r, sizeof r, &bw); f_close(&f);
+        put(p, "y");
+        podcast_card_changed(); mount_seq++;
+        CHECK(podcast_refresh() == 6, "list with the old one");
+        podcast_progress(p, &pg);
+        CHECK(pg.state == POD_STARTED && pg.pos_ms == 444000, "2.x position not converted (%u)", (unsigned)pg.pos_ms);
+        CHECK(f_stat("0:/.eplayer/podcasts.dat", &fi) != FR_OK, "podcasts.dat not retired");
+    }
 
     printf(fails ? "STORAGE HOST TEST FAILED (%d)\n" : "STORAGE HOST TEST PASSED\n", fails);
     return fails != 0;

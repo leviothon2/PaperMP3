@@ -75,6 +75,9 @@ void power_panel_service(void);
 void power_idle(void);
 /* Main loop (step 5): PWM lease, HSI48, clock speed, codec standby.      */
 void power_service(void);
+/* 3.1.0: switch to 160 MHz now (not at the end of the loop lap) - before
+ * a heavy decode starts. Not while a panel scan burst is running.        */
+void power_boost_now(void);
 /* After npm1300_init(): BUCK1 forced PWM on, state known.                */
 void power_pwm_init(void);
 /* BUCK1 forced-PWM votes. ON is applied before returning (call it before

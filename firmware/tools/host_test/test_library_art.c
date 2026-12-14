@@ -77,6 +77,10 @@ bool dec_probe(const char *path)
     return true;
 }
 const char *dec_last_error(void) { return probe_err; }
+/* 3.1.0: podcast.c saves the decoder's MP3 seek map (none here)           */
+uint32_t dec_seekmap_export(void *b, uint32_t m) { (void)b; (void)m; return 0; }
+bool dec_seekmap_import(const void *b, uint32_t l) { (void)b; (void)l; return false; }
+uint32_t dec_seekmap_changes(void) { return 0; }
 bool dec_last_was_he(void) { return probe_he; }
 bool dsd_open(const char *path, dsd_info_t *i) { (void)path; i->rate = DSD_64; return true; }
 void dsd_close(void) {}

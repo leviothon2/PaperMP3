@@ -74,6 +74,8 @@ typedef enum {
     STEP_GRAY_SCAN,             /* grayscale drive scan pair              */
     STEP_GRAY_SWITCH,           /* panel drive mode change / reclaim      */
     STEP_USB_ISR,               /* (2.9.3 USB DAC timer; unused 2.9.5)    */
+    /* 3.1.0 */
+    STEP_SEEK,                  /* decoder seek (MP3: map / byte jump)    */
     STEP_COUNT
 } diag_step_t;
 
@@ -86,7 +88,7 @@ typedef enum {
     DIAG_RESET_ERROR,           /* Error_Handler()                         */
     DIAG_RESET_BROWNOUT,        /* BOR with RAM retained                   */
     DIAG_RESET_PIN,             /* NRST pulled externally                  */
-    DIAG_RESET_WATCHDOG,
+    DIAG_RESET_WATCHDOG,        /* 3.1.0: the software watchdog below      */
     DIAG_RESET_HANG,            /* 2.8.0: reboot keys held and the main
                                    loop never answered - reset from SysTick
                                    with the step it was stuck in           */
@@ -106,6 +108,8 @@ typedef struct {
     uint32_t exc_return;
     uint32_t sp;                /* stack pointer at the fault (v2.4.5)     */
     uint32_t r0, r1, r2, r3, r12;   /* stacked registers at the fault      */
+    uint32_t stack_prev;        /* 3.1.0: previous run's peak stack, bytes
+                                   (0 = unknown: power-on)                 */
 } diag_info_t;
 
 void diag_boot(void);                     /* first thing in main()        */
@@ -118,6 +122,24 @@ void diag_summary(char *buf, int len);
 extern volatile uint32_t g_diag_step;    /* current breadcrumb (.noinit) */
 
 static inline void diag_step(diag_step_t s) { g_diag_step = (uint32_t)s; }
+
+/* 3.1.0: software watchdog. SysTick counts the milliseconds since the
+ * last kick; at DIAG_WD_MS it records a watchdog reset with the current
+ * step (/crashlog.txt) and restarts the player, instead of a hang that
+ * needs the reset keys. The main loop and the panel's idle hook kick it
+ * every lap; a long job kicks as it goes or holds it (format, firmware
+ * install). SysTick stops in Stop 2, so sleeping never counts.          */
+#define DIAG_WD_MS 30000u
+void diag_wd_kick(void);
+void diag_wd_hold(bool hold);
+void diag_wd_tick_1ms(void);            /* SysTick                       */
+
+/* 3.1.0: peak stack use. diag_stack_paint() fills the free stack (from the
+ * heap's end up to the current SP) once at boot; diag_stack_peak() finds
+ * the deepest word written since, in bytes from the top of RAM. The
+ * linker reserves 48 KB; About shows the peak.                           */
+void     diag_stack_paint(void);
+uint32_t diag_stack_peak(void);
 
 /* Record why we are about to reset on purpose (caller then resets).     */
 void diag_note_reset(diag_reset_t kind);

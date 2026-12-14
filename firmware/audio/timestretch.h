@@ -35,5 +35,7 @@ void     ts_push(const int32_t *frames, uint32_t n);
 uint32_t ts_pull(int32_t *frames, uint32_t max_frames);
 /* Input frames held inside (for position reporting).                      */
 uint32_t ts_pending_in(void);
+/* 3.1.0: stretched frames made but not pulled yet (output time).        */
+uint32_t ts_pending_out(void);
 
 #endif /* TIMESTRETCH_H */

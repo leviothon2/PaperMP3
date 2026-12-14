@@ -1,5 +1,63 @@
 # Changelog
 
+## 3.1.0 (beta) — 2026-12-14
+
+**Not run on the board yet.** Builds with zero warnings in project code. FLASH 495.3 KB of 504 KB (96.0 %, xPack GCC 13.2.1 — the compiler the 3.0.0 release was built with), RAM 98.5 % (−2.7 KB: the 200-entry podcast table is gone). Every host test, the UI simulator and `check_safety.py` pass, plus a new MP3 seek test (below).
+
+The player is now called **PaperMP3**.
+
+### Long podcasts no longer hang the player
+- **Cause:** opening an MP3 asked dr_mp3 for its length. Without a Xing/Info frame count (common in podcasts) dr_mp3 reads every frame of the file — all 170 MB of a 3-hour episode. Then the resume seek: dr_mp3 had no seek table, so a seek reads forward from where it is, and a backward seek reads forward from the start of the file. A resume at 2 h decoded 2 h of audio. The main loop stood still for minutes and the player looked crashed.
+- **Length** now comes from the Xing/Info count, or from the audio bytes over the mean frame size of 8 short samples (4 KB each) across the file. Exact for constant bitrate. Opening the 3-hour test file reads 102 KB (3.0: 172 MB).
+- **Seek map** (`audio/decoder.c`): frame starts noted for free while a file plays and while a seek skips forward, up to 256, spread over the file. A seek starts from the nearest entry, or from the current frame, or from one of the last minute's frames (one every 2 s), and skips by frame header only. minimp3 still keeps its bit reservoir while doing that, and 4 frames are decoded before the first one you hear. A target more than 45 s from all of those is reached by a byte jump. The jump is exact for constant bitrate (the frame number follows from the byte). For VBR it goes through the Xing TOC, or through a TOC made from the 8 samples when the file has none, and lands within seconds.
+- **Podcasts keep their map on the card**, so resuming deep into an episode next week starts from a nearby frame.
+- **dr_mp3 bug worked around:** after a Xing/Info frame, 0.7.3 sets its byte position back to the end of that frame while its buffer still holds the 64 KB read past it. Its positions (and its ID3v1 clamp) were 64 KB low. The file position is used instead.
+- **Measured** (`tools/host_test/run_mp3seek.sh`, ffmpeg/LAME files, `LONG=1` for the 3-hour one):
+
+  | File | Length | Random seeks | Most read per seek |
+  |---|---|---|---|
+  | 40 min CBR 64k | exact | 40/40 sample-exact | 401 KB |
+  | 15 min VBR with Xing TOC | exact | within 2.6 s | — |
+  | 15 min VBR with no header | −1.8 % | within 11.6 s | — |
+  | 5 min CBR, 1.2 MB cover in ID3v2 | exact | 40/40 sample-exact | 739 KB |
+  | 3 h 128k (172 MB) | exact | 40/40 sample-exact | 0.7 MB |
+
+  Back 10 s and +30 s are sample-exact on every file. A resume through a saved map is sample-exact and reads ≤ 161 KB.
+- **Software watchdog** (`Core/Src/diag.c`): if the main loop doesn't come round for 30 s, the player restarts by itself. The restart is logged in `/crashlog.txt` as "Hang (watchdog)" with the step it was stuck in (new step: "decoder seek"). The main loop and the panel's refresh hook kick it. Formatting a card and installing firmware hold it. It doesn't run during sleep.
+- **Peak stack use:** the free stack is painted at boot. About shows the peak ("stack 14K"), and the crash log adds the previous run's peak (`stack=`).
+
+### Podcast speed: no more break-up or dead keys at the start
+- **Cause:** the decode pump ran until the audio ring was half full. Starting a sped-up episode at the 48 MHz cruise clock, the MP3 decode plus the speed change couldn't outrun the DAC, so the ring never got there and the pump never returned. The clock switch to 160 MHz happens later in the same main-loop lap, so it never came. The audio broke up and the keys and screen stopped.
+- **Podcasts always play at 160 MHz**, and the clock goes up before the decode that needs it. The main loop now checks before the player, not at the end of the lap.
+- **The pump decodes for at most 8 ms per call**, so the main loop always gets its turn.
+- **A start (or a jump) is primed:** 150 ms decoded with the DAC held on silence first, so playback doesn't open with dropouts.
+- **The speed change was lost after sleep or a library update:** the stretcher was set up only when an episode was chosen, not when it was reopened. The screen still said 1.5x while it played at 1.0x. It is now set up whenever an episode opens.
+- **The stretcher's similarity search is coarse then fine**, about a quarter of the work. The ratio and continuity test passes at every speed.
+- **The position counts the stretched audio not yet pulled** (up to 40 ms was missing).
+- **New speeds 1.05x and 1.15x:** 0.8, 1.0, 1.05, 1.15, 1.2, 1.5, 1.75, 2.0. A saved speed keeps its value: the flash record is marked with the new table, and `settings.txt` now writes `podcast_speed=1.15` and still reads the old index form.
+
+### Podcast keys
+- In an episode, **skip = +30 s, back = −10 s**. Past the end it goes to the last 2 s, so the episode finishes and counts as listened. The keys never change episode, and the quick menu has no "Up next" for podcasts. Another episode is picked from the Podcasts list.
+
+### Podcast positions on the card, one record per episode
+- `/.eplayer/pod/XXXXXXXX.pod` (path hash): position, length, finished, the path and size, and the MP3 seek map. **No limit** on records: 2.x kept 200 in RAM and, when full, reused slots in turn from slot 0 on every boot, whatever was in them.
+- **A renamed or moved episode keeps its place:** when the list is rebuilt, a record whose file has gone is given to an episode of the same size that has none.
+- 2.x's `podcasts.dat` is converted once and kept as `podcasts.dat.old`.
+
+### Display
+- **Dark mode leaves album art as it is**, in both the grayscale and the 1-bit drive. The rest of the screen is still inverted, including the frame around the art.
+- **No clean refresh between songs with the same cover.** The cover's album key (the art cache's) is compared with what's on screen. An album played through changes song with a partial update that only drives the title and bar. A new cover still gets the clean refresh, and the Full refresh budget still applies.
+
+### Name
+- Boot screen, main menu and About read **PaperMP3**. The USB names are PaperMP3 (manufacturer and product; the drive's SCSI name is "PaperMP3 microSD card"). A card the player formats is labelled PAPERMP3 (`FF_USE_LABEL 1`). The build output is `paper_mp3.elf/.bin/.hex`. The hidden `/.eplayer` folder, the update file magic and the USB VID/PID are unchanged, so existing cards, covers and updates carry on. `settings.txt` starts "PaperMP3 settings". The boot screen is where the logo will go (`ui_splash()`).
+
+### Tests
+- New `tools/host_test/run_mp3seek.sh` + `test_mp3seek.c`: `audio/decoder.c` with FatFs on a RAM disk against 5 ffmpeg files (6 with `LONG=1`). It checks the length estimate, 40 random seeks (sample-exact where the file allows it, otherwise how far the reported position is from the audio), 30 × back 10 s, +30 s jumps, a resume through an exported map, a foreign map refused, and the bytes each seek reads.
+- `test_storage.c`: 250 more records with the first still kept, the seek map saved and restored with a position, a renamed + moved episode keeping its place, `podcasts.dat` converted.
+- `test_timestretch.c`: 1.05x and 1.15x.
+- `ui_sim`: PaperMP3 title and splash, same-cover song change without a clean refresh (and a new cover with one), dark-mode art unchanged pixel for pixel in both drives, podcast keys jump and never change episode.
+
+
 ## 3.0.0 (beta) — 2026-12-13
 
 **Not run on the board yet.** Builds with zero warnings in project code. FLASH 487.9 KB with xPack GCC 13.2.1; expect about 496 KB (96 %) with the 2.9.5 toolchain, whose C library is ~8 KB larger. Static RAM 510.9 KB (−5.7 KB), heap 200 KB, stack 48 KB. `check_safety.py`, every host test and the UI simulator pass; the new parts are covered by host tests listed below.

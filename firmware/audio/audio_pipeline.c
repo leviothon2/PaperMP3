@@ -167,6 +167,10 @@ void pipe_pause(bool paused)
     cs43131_mute(paused);
 }
 
+/* 3.1.0: hold the ring (the DAC plays silence, nothing is counted as an
+ * underrun) without the codec mute - while the player decodes ahead.     */
+void pipe_hold(bool on) { s_paused = on; }
+
 bool pipe_paused(void) { return s_paused; }
 pipe_mode_t pipe_mode(void) { return s_mode; }
 uint32_t pipe_underruns(void) { return s_underruns; }

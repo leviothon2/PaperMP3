@@ -54,4 +54,14 @@ bool dec_probe(const char *path);
 const char *dec_last_error(void);
 bool        dec_last_was_he(void);   /* HE-AAC (SBR): untested on hardware */
 
+/* 3.1.0: the open MP3's seek map (frame starts noted while it plays and
+ * seeks), so a long file can be resumed without reading it from the
+ * start. export: bytes written (0 = none / not MP3 / too small); import:
+ * false if the map doesn't belong to this file. changes counts map
+ * additions since the open or the last import.                          */
+uint32_t dec_seekmap_export(void *buf, uint32_t max);
+bool     dec_seekmap_import(const void *buf, uint32_t len);
+uint32_t dec_seekmap_changes(void);
+#define  DEC_SEEKMAP_MAX  (28u + 256u * 8u)
+
 #endif /* DECODER_H */

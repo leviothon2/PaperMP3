@@ -1,6 +1,6 @@
 /**
  * @file    main.c
- * @brief   E-ink MP3 player - entry point and superloop.
+ * @brief   PaperMP3 - entry point and superloop.
  *
  * Architecture: no RTOS (flash_budget.md). Interrupts move data (SAI DMA,
  * SysTick button sampling, EXTI wake); the main loop runs the decoder,
@@ -62,6 +62,7 @@ static void art_yield(void) { (void)eink_service(); }
 
 static void background_service(void)
 {
+    diag_wd_kick();                     /* 3.1.0: a long panel refresh    */
     player_poll();
     usb_app_service();
 }
@@ -85,6 +86,7 @@ int main(void)
      * ST's USB DFU bootloader before anything is configured.             */
     dfu_check_and_jump();
     diag_boot();                    /* reset cause, before anything else  */
+    diag_stack_paint();             /* 3.1.0: peak stack use (About)      */
 
     HAL_Init();                     /* SysTick @ 1 kHz, NVIC grouping     */
     SystemClock_Config();
@@ -154,6 +156,7 @@ int main(void)
     /* --- superloop ----------------------------------------------------- */
     for (;;) {
         /* 1. Input                                                       */
+        diag_wd_kick();                 /* 3.1.0: software watchdog       */
         diag_step(STEP_LOOP_INPUT);
         btn_reboot_t rr = buttons_reboot_request();
         if (rr) handle_reboot_request(rr);
@@ -167,8 +170,11 @@ int main(void)
         diag_step(STEP_LOOP_USB);
         usb_app_poll();
 
-        /* 3. Decode: refills the PCM ring; cheap when buffer is full.    */
+        /* 3. Decode: refills the PCM ring; cheap when buffer is full.
+         *    3.1.0: the clock goes up before the decode that needs it,
+         *    not after it (power_service at the end of the lap).        */
         diag_step(STEP_LOOP_PLAYER);
+        if (player_needs_boost()) power_boost_now();
         player_poll();
 
         /* 4. UI: redraws dirty regions; e-ink refresh pacing inside.     */
@@ -204,4 +210,5 @@ void SysTick_Handler(void)
 {
     HAL_IncTick();
     buttons_tick_1ms();
+    diag_wd_tick_1ms();                 /* 3.1.0: software watchdog       */
 }

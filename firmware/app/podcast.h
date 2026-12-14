@@ -10,12 +10,15 @@
  *
  *   /Podcasts/...            episodes (sub-folders allowed, 3 levels)
  *   /.eplayer/podcasts.idx   the list, one path per line, sorted by name
- *   /.eplayer/podcasts.dat   positions: 16 bytes per episode
+ *   /.eplayer/pod/XXXXXXXX.pod  3.1.0: one record per episode (position,
+ *                            length, finished, path + size, MP3 seek map)
  *
  * The list is rebuilt whenever the card was mounted since the last look
- * (a computer may have added episodes). Positions are keyed by a hash of
- * the path, so they survive a rebuild; entries of deleted files drop out
- * the next time the table fills up. Up to 200 episodes.
+ * (a computer may have added episodes). Records are named by a hash of
+ * the path; a renamed or moved episode gets its record back through the
+ * stored size (rebuild). 3.1.0: no limit on records (2.x kept 200 in
+ * RAM, reusing slots when full); 2.x's podcasts.dat is converted once.
+ * The list itself still holds up to 200 episodes.
  */
 #ifndef PODCAST_H
 #define PODCAST_H
@@ -49,5 +52,10 @@ void podcast_note(const char *path, uint32_t pos_ms, uint32_t len_ms, bool finis
 void podcast_flush(void);              /* write positions if they changed   */
 void podcast_poll(void);               /* main loop: deferred write         */
 void podcast_card_changed(void);       /* mount / unmount                   */
+/* 3.1.0: the episode just opened in the decoder - its saved MP3 seek map
+ * goes in, and podcast_flush() saves the map with the position as it
+ * grows. detach: before the decoder closes (writes what changed).      */
+void podcast_attach(const char *path);
+void podcast_detach(bool save);       /* save = false: card gone           */
 
 #endif /* PODCAST_H */

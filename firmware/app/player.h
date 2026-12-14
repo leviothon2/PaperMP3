@@ -39,6 +39,8 @@ bool player_play(const char *playlist_file, uint32_t track_pos, bool shuffle);
 bool player_resume_last(void);        /* SW1 long press                   */
 void player_toggle_pause(void);
 void player_next(void);               /* user skip (ignores repeat-one)   */
+/* 3.1.0: jump by delta_ms within the current song or episode.           */
+bool player_seek_rel(int32_t delta_ms);
 void player_prev(void);               /* restarts track if > 3 s in       */
 void player_stop(void);
 uint32_t player_skipped(void);            /* 3.0.0: with PLAYER_ERR_SKIPPED */
@@ -49,6 +51,9 @@ void player_volume_delta(int8_t d);   /* +-1 per key repeat               */
 player_state_t player_state(void);
 const track_tags_t *player_tags(void);
 const uint8_t *player_art(void);      /* ART_SIZE^2 gray or NULL          */
+/* 3.1.0: album key of the art (artcache_key_for), 0 = no art. Two songs
+ * with the same key show the same cover.                                 */
+uint32_t player_art_key(void);
 
 /* 2.9.0: where the last track change spent its time (Power lab page).   */
 typedef struct {

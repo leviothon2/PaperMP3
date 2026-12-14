@@ -161,6 +161,7 @@ static const char *const k_steps[STEP_COUNT] = {
     [STEP_PL_CODEC_WAKE]    = "codec crystal start",
     [STEP_PL_EINK_DMA]      = "panel dma upload",
     [STEP_PL_LOG]           = "powerlab log write",
+    [STEP_SEEK]             = "decoder seek",
     [STEP_USB_ISR]          = "usb dac timer",
     [STEP_ART_FIND]         = "art pass: find cover",
     [STEP_ART_DECODE]       = "art pass: jpeg decode",
@@ -195,13 +196,54 @@ void diag_summary(char *buf, int len)
     case DIAG_RESET_ERROR:    snprintf(buf, len, "Init error @%08lX", (unsigned long)d->lr); break;
     case DIAG_RESET_BROWNOUT: snprintf(buf, len, "Brownout (1.8V dip)"); break;
     case DIAG_RESET_PIN:      snprintf(buf, len, "Reset pin (NRST)");    break;
-    case DIAG_RESET_WATCHDOG: snprintf(buf, len, "Watchdog");            break;
+    case DIAG_RESET_WATCHDOG: snprintf(buf, len, "Hang (watchdog)");     break;
     case DIAG_RESET_HANG:     snprintf(buf, len, "Hang (reset by keys)"); break;
     case DIAG_RESET_CHORD:    snprintf(buf, len, "Button reset");        break;
     case DIAG_RESET_DFU:      snprintf(buf, len, "After USB update");    break;
     case DIAG_RESET_SOFTWARE: snprintf(buf, len, "Software restart");    break;
     default:                  snprintf(buf, len, "Power on");            break;
     }
+}
+
+/* ---- 3.1.0: stack high-water mark ---------------------------------------- */
+extern uint8_t _eheap[], _estack[];
+#define STACK_PAINT 0x5EC7A5A5u
+
+void diag_stack_paint(void)
+{
+    /* RAM kept over the reset: the previous run's paint shows its peak   */
+    const uint32_t *bottom = (const uint32_t *)(((uint32_t)_eheap + 7u) & ~7u);
+    if (s_info.boot_count > 1u && *bottom == STACK_PAINT) s_info.stack_prev = diag_stack_peak();
+    uint32_t *p = (uint32_t *)(((uint32_t)_eheap + 7u) & ~7u);
+    uint32_t *sp = (uint32_t *)__get_MSP();
+    while (p + 32 < sp) *p++ = STACK_PAINT;      /* keep clear of live frames */
+}
+
+uint32_t diag_stack_peak(void)
+{
+    const uint32_t *p = (const uint32_t *)(((uint32_t)_eheap + 7u) & ~7u);
+    while ((const uint8_t *)p < _estack && *p == STACK_PAINT) p++;
+    return (uint32_t)(_estack - (const uint8_t *)p);
+}
+
+/* ---- 3.1.0: software watchdog ------------------------------------------ */
+static volatile uint32_t s_wd_ms;
+static volatile uint8_t  s_wd_hold;
+
+void diag_wd_kick(void) { s_wd_ms = 0; }
+
+void diag_wd_hold(bool hold)
+{
+    s_wd_ms = 0;
+    if (hold) s_wd_hold++;
+    else if (s_wd_hold) s_wd_hold--;
+}
+
+void diag_wd_tick_1ms(void)
+{
+    if (s_wd_hold || ++s_wd_ms < DIAG_WD_MS) return;
+    diag_note_reset(DIAG_RESET_WATCHDOG);
+    NVIC_SystemReset();
 }
 
 void diag_note_reset(diag_reset_t kind)
@@ -330,7 +372,7 @@ void diag_log_to_sd(void)
     int n = snprintf(line, sizeof line,
         "boot %lu: %s | step=%s pc=%08lX lr=%08lX cfsr=%08lX hfsr=%08lX "
         "addr=%08lX up=%lums csr=%08lX exc=%lu xpsr=%08lX excret=%08lX "
-        "sp=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r12=%08lX fw=%s",
+        "sp=%08lX r0=%08lX r1=%08lX r2=%08lX r3=%08lX r12=%08lX stack=%lu fw=%s",
         (unsigned long)d->boot_count, sum, diag_step_name(d->step),
         (unsigned long)d->pc, (unsigned long)d->lr, (unsigned long)d->cfsr,
         (unsigned long)d->hfsr, (unsigned long)d->addr,
@@ -338,7 +380,7 @@ void diag_log_to_sd(void)
         (unsigned long)(d->xpsr & 0x1FFu), (unsigned long)d->xpsr,
         (unsigned long)d->exc_return, (unsigned long)d->sp,
         (unsigned long)d->r0, (unsigned long)d->r1, (unsigned long)d->r2,
-        (unsigned long)d->r3, (unsigned long)d->r12, FW_VERSION);
+        (unsigned long)d->r3, (unsigned long)d->r12, (unsigned long)d->stack_prev, FW_VERSION);
     if (n <= 0) return;
     if (n >= (int)sizeof line - 2) n = (int)sizeof line - 2;
     /* 2.8.0-powerlab: active features + the last power events.            */

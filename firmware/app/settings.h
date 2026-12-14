@@ -85,8 +85,9 @@ enum { HL_INVERT, HL_BOLD, HL_ARROW, HL_BAR, HL_FRAME, HL_COUNT };
 /* Quick-menu trigger.                                                     */
 enum { QK_SKIPS, QK_HOLD_PLAY, QK_EITHER, QK_COUNT };
 
-/* Podcast speeds, x100 (index = settings.pod_speed).                      */
-#define SETTINGS_SPEED_COUNT 6u
+/* Podcast speeds, x100 (index = settings.pod_speed). 3.1.0: 1.05x and
+ * 1.15x added (0.8 1.0 1.05 1.15 1.2 1.5 1.75 2.0).                      */
+#define SETTINGS_SPEED_COUNT 8u
 uint16_t settings_speed_x100(uint8_t idx);
 
 /* Boot, before the SD card: defaults + the flash copy, then the parts

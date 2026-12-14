@@ -539,6 +539,13 @@ static bool boost_needed(void)
     return player_needs_boost();
 }
 
+void power_boost_now(void)
+{
+    if (clk_mode() == CLK_BOOST || eink_settling()) return;
+    s_cruise_since = HAL_GetTick();
+    clock_switch(CLK_BOOST);
+}
+
 static void clock_service(uint32_t now)
 {
     if (boost_needed()) {

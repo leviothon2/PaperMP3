@@ -59,7 +59,8 @@ fi
 # ffconf.h: LFN on the static work buffer, UTF-8 API, exFAT (SDXC cards),
 # string functions for settings.txt, single volume, no relative paths,
 # f_chmod (2.9.0: the hidden /.eplayer folder), f_mkfs (3.0.0: on-device
-# format of a card with no file system).
+# format of a card with no file system), f_setlabel (3.1.0: the card is
+# named PAPERMP3 when the player formats it).
 sed -i.bak \
     -e 's/^#define FF_USE_LFN[[:space:]].*/#define FF_USE_LFN\t\t1/' \
     -e 's/^#define FF_LFN_UNICODE[[:space:]].*/#define FF_LFN_UNICODE\t2/' \
@@ -74,6 +75,7 @@ sed -i.bak \
     -e 's/^#define FF_FS_TINY[[:space:]].*/#define FF_FS_TINY\t\t0/' \
     -e 's/^#define FF_USE_CHMOD[[:space:]].*/#define FF_USE_CHMOD\t1/' \
     -e 's/^#define FF_USE_MKFS[[:space:]].*/#define FF_USE_MKFS\t\t1/' \
+    -e 's/^#define FF_USE_LABEL[[:space:]].*/#define FF_USE_LABEL\t1/' \
     fatfs/ffconf.h && rm -f fatfs/ffconf.h.bak
 
 echo "[3/8] dr_libs (mp3/flac/wav)"

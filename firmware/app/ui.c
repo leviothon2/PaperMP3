@@ -199,6 +199,7 @@ static bool     s_batt_tick;
 static int      s_np_last_fill = -1;
 static uint8_t  s_gray_pk[GV_W / 4 * GV_H];   /* 2.9.0: packed gray view   */
 static bool     s_np_art_shown;             /* 2.9.1: last Now Playing had art */
+static uint32_t s_np_art_key;               /* 3.1.0: and which album's    */
 static screen_t s_lib_return;               /* 2.9.1: library update screen */
 static screen_t s_rep_return = SCR_MENU_MAIN;   /* 3.0.0: after the report */
 static uint32_t s_prob_page;
@@ -283,7 +284,7 @@ static const char *browse_title(void);
 static const char *screen_title(void)
 {
     switch (s_scr) {
-    case SCR_MENU_MAIN:      return "e.player";
+    case SCR_MENU_MAIN:      return PRODUCT_NAME;
     case SCR_MENU_SETTINGS:
     case SCR_SETTING_ADJUST: return "Device settings";
     case SCR_NOW_PLAYING:    return player_tags()->artist[0] ? player_tags()->artist
@@ -294,7 +295,7 @@ static const char *screen_title(void)
     case SCR_EQ:             return "Equaliser";
     case SCR_FIRMWARE:
     case SCR_FW_CONFIRM:     return "Firmware";
-    case SCR_ERROR:          return "e.player";
+    case SCR_ERROR:          return PRODUCT_NAME;
     case SCR_QUICK:          return player_tags()->title[0] ? player_tags()->title : "Quick menu";
     case SCR_TIMER:          return "Sleep timer";
     case SCR_REMOVE:         return "Remove song";
@@ -1461,7 +1462,9 @@ static void fw_go(void)
         fwu_switch_previous(&err);
     } else {
         diag_note_reset(DIAG_RESET_SOFTWARE);
+        diag_wd_hold(true);             /* 3.1.0: erase + program run long */
         fwu_install(s_fw_files[s_fw_action].name, fw_progress, &err);
+        diag_wd_hold(false);
     }
     /* only reached on failure                                             */
     eink_power_on();
@@ -1478,7 +1481,7 @@ static void draw_about(void)
     int y = 24;
     gfx_clear(GFX_WHITE);
     draw_status_bar();
-    snprintf(l, sizeof l, "e.player %s %s", fwu_running_version(), FW_CHANNEL);
+    snprintf(l, sizeof l, PRODUCT_NAME " %s %s", fwu_running_version(), FW_CHANNEL);
     gfx_text(&font_ui14, 6, y, l, GFX_BLACK);                      y += 22;
 
     settings_sd_status(l, sizeof l);
@@ -1512,8 +1515,8 @@ static void draw_about(void)
     diag_summary(why, sizeof why);
     snprintf(l, sizeof l, "Last reset: %s", why);
     gfx_text_ellipsis(&font_ui11, 6, y, 188, l, GFX_BLACK);        y += 15;
-    snprintf(l, sizeof l, "Library: %lu songs, %lu podcasts", (unsigned long)library_track_count(),
-             (unsigned long)s_npods);
+    snprintf(l, sizeof l, "%lu songs, %lu podcasts, stack %luK", (unsigned long)library_track_count(),
+             (unsigned long)s_npods, (unsigned long)((diag_stack_peak() + 1023u) / 1024u));
     gfx_text_ellipsis(&font_ui11, 6, y, 188, l, GFX_BLACK);
     gfx_text(&font_ui11, 6, 183, "play = refresh, back = exit", GFX_DARK);
 }
@@ -2046,6 +2049,7 @@ static void draw_now_playing(void)
     }
     draw_transport();
     s_np_art_shown = art && settings_get()->album_art;
+    s_np_art_key = s_np_art_shown ? player_art_key() : 0;
     s_np_last_fill = gfx_progress_fill_px(np_bar_w(), player_pos_ms(),
                                           player_len_ms() ? player_len_ms() : 1);
 }
@@ -2334,8 +2338,14 @@ void ui_handle_button(const btn_event_t *ev)
             play_error_toast(player_take_error());
         }
         if (is_back(ev)) leave_now_playing();
-        if (is(ev, BTN_SW2, BTN_EV_SHORT)) player_next();
-        if (is(ev, BTN_SW3, BTN_EV_SHORT)) player_prev();
+        /* 3.1.0: an episode jumps +30 s / -10 s; another episode is
+         * chosen from the Podcasts list, never by skipping.               */
+        if (is(ev, BTN_SW2, BTN_EV_SHORT)) {
+            if (player_is_podcast()) player_seek_rel(30000); else player_next();
+        }
+        if (is(ev, BTN_SW3, BTN_EV_SHORT)) {
+            if (player_is_podcast()) player_seek_rel(-10000); else player_prev();
+        }
         break;
 
     case SCR_QUICK:
@@ -2375,7 +2385,8 @@ void ui_handle_button(const btn_event_t *ev)
 void ui_splash(void)
 {
     gfx_clear(GFX_WHITE);
-    gfx_text(&font_ui18b, 55, 75, "e.player", GFX_BLACK);
+    /* 3.1.0: PaperMP3 (a logo comes later: draw it here with gfx_blit). */
+    center_text(&font_ui18b, 75, PRODUCT_NAME, GFX_BLACK);
     char l[32];
     snprintf(l, sizeof l, "v%s %s", FW_VERSION, FW_CHANNEL);
     center_text(&font_ui11, 100, l, GFX_BLACK);
@@ -2558,7 +2569,9 @@ static void format_run(void)
     eink_gray_view(NULL, 0, 0, 0, 0);
     eink_refresh_partial();
     eink_settle();
+    diag_wd_hold(true);                 /* 3.1.0: a big card formats slowly */
     bool ok = settings_format_card();
+    diag_wd_hold(false);
     s_nlists = playlist_enumerate(s_lists, PL_MAX_LISTS);
     s_sel = s_top = 0;
     go(SCR_MENU_MAIN);
@@ -2644,7 +2657,7 @@ static void draw_egg(void)
             gfx_pixel(ART_X + x, ART_Y + y, g < 48 ? GFX_BLACK : g < 128 ? GFX_DARK : g < 208 ? GFX_LIGHT : GFX_WHITE);
         }
     char l[40];
-    snprintf(l, sizeof l, "e.player %s  x%u", FW_VERSION, (unsigned)s_egg_zoom);
+    snprintf(l, sizeof l, PRODUCT_NAME " %s  x%u", FW_VERSION, (unsigned)s_egg_zoom);
     center_text(&font_ui11, NP_TEXT_TOP, l, GFX_DARK);
     center_text(&font_ui11, NP_TEXT_TOP + 16, "skip = zoom in, back = out", GFX_DARK);
 }
@@ -2711,8 +2724,14 @@ static void poll_changes(void)
                     s_np_last_fill = -1;
                     go(SCR_NOW_PLAYING);
                     /* 2.9.1: a clean (flashing) refresh between songs with
-                     * art: covers ghost through a scan burst otherwise.   */
-                    if (s_np_art_shown || (player_art() && settings_get()->album_art))
+                     * art: covers ghost through a scan burst otherwise.
+                     * 3.1.0: not when the next song has the same cover (an
+                     * album played through) - the art pixels don't change,
+                     * so the partial update only drives the title and bar. */
+                    bool art_now = player_art() && settings_get()->album_art;
+                    bool same_art = s_np_art_shown && art_now &&
+                                    player_art_key() == s_np_art_key;
+                    if (!same_art && (s_np_art_shown || art_now))
                         s_want_real_full = true;
                 }
                 else s_status_tick = true;

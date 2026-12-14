@@ -59,8 +59,8 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 
 static char const *string_desc_arr[] = {
     (const char[]){ 0x09, 0x04 },        /* 0: English (US)               */
-    "eink-mp3",                          /* 1: manufacturer               */
-    "E-ink MP3 Player",                  /* 2: product                    */
+    "PaperMP3",                          /* 1: manufacturer               */
+    "PaperMP3",                          /* 2: product                    */
     NULL,                                /* 3: serial = chip UID (below)  */
 };
 

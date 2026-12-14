@@ -101,7 +101,7 @@ Neither of these probes has level translation. Their SWD pins swing 0–3.3 V, a
 **nanoDAP (CMSIS-DAP)**, or the clone, via OpenOCD:
 
 ```
-openocd -f interface/cmsis-dap.cfg -c "transport select swd; adapter speed 400" -f target/stm32u5x.cfg -c "program build/eink_mp3.elf verify reset exit"
+openocd -f interface/cmsis-dap.cfg -c "transport select swd; adapter speed 400" -f target/stm32u5x.cfg -c "program build/paper_mp3.elf verify reset exit"
 ```
 
 For the clone, use `-f interface/stlink.cfg` instead of the CMSIS-DAP interface file. `xpack-openocd` is a ready-made Windows build.
@@ -110,7 +110,7 @@ For the clone, use `-f interface/stlink.cfg` instead of the CMSIS-DAP interface 
 
 ```
 pyocd pack install stm32u575rg
-pyocd flash -t stm32u575rgtx -f 400k build/eink_mp3.hex
+pyocd flash -t stm32u575rgtx -f 400k build/paper_mp3.hex
 ```
 
 **Check before the first connect (two minutes, with a meter):**
@@ -129,7 +129,7 @@ pyocd flash -t stm32u575rgtx -f 400k build/eink_mp3.hex
 ### STM32CubeProgrammer (GUI)
 
 1. Install **STM32CubeProgrammer**. It also installs the ST-LINK and DFU drivers.
-2. Build the firmware: `powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 -Install`, which produces `build\eink_mp3.hex`.
+2. Build the firmware: `powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1 -Install`, which produces `build\paper_mp3.hex`.
 3. In CubeProgrammer, select **ST-LINK** and set:
    - Port: SWD
    - Frequency: 1000 kHz
@@ -146,20 +146,20 @@ pyocd flash -t stm32u575rgtx -f 400k build/eink_mp3.hex
    - BOR level 0 (1.7 V). A higher level holds a 1.8 V part in reset.
 
    Fix any that differ and **Apply**.
-5. **Erasing & programming:** Full chip erase, then pick the file `build\eink_mp3.hex`. Tick **Verify programming** and **Run after programming**, then **Start Programming**.
+5. **Erasing & programming:** Full chip erase, then pick the file `build\paper_mp3.hex`. Tick **Verify programming** and **Run after programming**, then **Start Programming**.
 
 ### Command line equivalent
 
 ```
 STM32_Programmer_CLI -c port=SWD freq=1000 mode=UR reset=HWrst -ob displ
-STM32_Programmer_CLI -c port=SWD freq=1000 mode=UR reset=HWrst -e all -d build\eink_mp3.hex -v -rst
+STM32_Programmer_CLI -c port=SWD freq=1000 mode=UR reset=HWrst -e all -d build\paper_mp3.hex -v -rst
 ```
 
 ## 5. Updating from the SD card (2.6.0 onwards)
 
 The ROM USB-DFU route never worked on this board (it only restarted the player), so 2.6.0 removes it. **The first install of 2.6.0 has to go over SWD** (§4). After that:
 
-1. Copy the new `eink_mp3_vX.Y.Z_<channel>.bin` (the `.bin`, not the `.hex`) into a folder **`Firmware`** in the root of the SD card — e.g. with USB storage mode.
+1. Copy the new `paper_mp3_vX.Y.Z_<channel>.bin` (the `.bin`, not the `.hex`) into a folder **`Firmware`** in the root of the SD card — e.g. with USB storage mode.
 2. On the player: **Settings → Firmware**. The list shows the running version, **Previous** (the firmware in the other flash bank) and one **Install X.Y.Z** line per `.bin` found.
 3. Pick the file, **play** to confirm. The player erases the *other* bank, writes and CRC-verifies the image (progress on screen, ~5–10 s), then restarts into it.
 4. The new firmware is on trial for its first 20 s of running. If it restarts three times before reaching that (crash loop), the player switches back to the previous firmware by itself and says "Update failed: rolled back". Once it passes, "Firmware X.Y.Z installed" appears.
@@ -172,19 +172,19 @@ Safety: the running firmware is never written; an interrupted update (card pulle
 
 ## 6. After flashing: what should happen
 
-1. The e-ink shows **"e.player"** and the version, e.g. **"v2.6.0 beta"** (splash, full refresh). Then it shows the main menu, or *No SD card* / *Audio codec error*.
+1. The e-ink shows **"PaperMP3"** (2.6–3.0: "e.player") and the version, e.g. **"v3.1.0 beta"** (splash, full refresh). Then it shows the main menu, or *No SD card* / *Audio codec error*.
 2. With USB plugged in, the screen asks **"Use this cable for:"**. Choose *USB storage* to get the chime and a drive letter.
 
 ## 7. If the firmware doesn't come up
 
 - **It restarts by itself:** the firmware records why. Since 2.5.0 nothing is shown on screen; after an abnormal restart a line is appended to **`/crashlog.txt`** on the SD card (PC, LR, CFSR, HFSR, fault address, SP and stacked registers, the step it was in). Normal power-ups are not logged. How to read it:
-  - *HardFault / BusFault / UsageFault @address*: a firmware bug. Look the PC up in `eink_mp3.elf`: `arm-none-eabi-addr2line -e eink_mp3.elf 0x0800XXXX` and send it with the crashlog line.
+  - *HardFault / BusFault / UsageFault @address*: a firmware bug. Look the PC up in `paper_mp3.elf`: `arm-none-eabi-addr2line -e paper_mp3.elf 0x0800XXXX` and send it with the crashlog line.
   - *Brownout (1.8V dip)*: the 1.8 V rail fell below the MCU's BOR level without switching off completely, so a power problem rather than a code one. Typical when running from USB with no battery and the supply can't follow a load step. Check the option bytes are at BOR level 0 (1.7 V), scope VDD at a header pin while reproducing it, and try with the battery fitted.
   - *Reset pin (NRST)*: something pulled NRST low, either a connected debugger or the board.
 - **Blank screen, NRST pulsing:** this is a reset loop. Fault handlers and `Error_Handler()` record the reason and call `NVIC_SystemReset()`. Attach the debugger (next point) and break on `diag_fault_entry` and `Error_Handler`, or read `/crashlog.txt` once it boots.
 - **Debugger:**
-  - **STM32CubeIDE:** *File > Import > STM32 Cortex-M Executable*, choose `build\eink_mp3.elf`, then debug with ST-LINK GDB server, *connect under reset*.
-  - **VS Code:** use *Cortex-Debug* with `"servertype": "stlink"`, `"executable": "build/eink_mp3.elf"`, `"device": "STM32U575RG"`.
+  - **STM32CubeIDE:** *File > Import > STM32 Cortex-M Executable*, choose `build\paper_mp3.elf`, then debug with ST-LINK GDB server, *connect under reset*.
+  - **VS Code:** use *Cortex-Debug* with `"servertype": "stlink"`, `"executable": "build/paper_mp3.elf"`, `"device": "STM32U575RG"`.
 
   Set a breakpoint on `main` and step over each init call:
 

@@ -70,6 +70,7 @@ bool ts_begin(uint32_t rate, uint16_t speed_x100)
 
 uint32_t ts_room(void)       { return s_in ? s_cap - s_fill : 0; }
 uint32_t ts_pending_in(void) { return s_fill; }
+uint32_t ts_pending_out(void) { return s_out_n - s_out_pos; }
 
 void ts_push(const int32_t *f, uint32_t n)
 {
@@ -80,26 +81,43 @@ void ts_push(const int32_t *f, uint32_t n)
     s_fill += n;
 }
 
-/* Offset (0..s_search) at which the input best continues s_tail:
- * normalised cross-correlation of the mono sum, every CORR_STEP-th sample. */
+/* Similarity of the input at offset d with s_tail: normalised
+ * cross-correlation of the mono sum, every CORR_STEP-th sample, compared
+ * without the square root: sign(corr) * corr^2 / energy.                  */
+static float match_at(uint32_t d)
+{
+    const int16_t *x = s_in + d * 2u;
+    int64_t corr = 0, energy = 1;
+    for (uint32_t i = 0; i < s_ovl; i += CORR_STEP) {
+        int32_t a = (int32_t)s_tail[i * 2u] + s_tail[i * 2u + 1u];
+        int32_t b = (int32_t)x[i * 2u] + x[i * 2u + 1u];
+        corr   += (int64_t)a * b;
+        energy += (int64_t)b * b;
+    }
+    float c = (float)corr;
+    return c * (c < 0 ? -c : c) / (float)energy;
+}
+
+/* Offset (0..s_search) at which the input best continues s_tail.
+ * 3.1.0: coarse then fine - every COARSE-th offset, then CORR_STEP steps
+ * around the best one: about a quarter of 3.0's work (which tried every
+ * other offset), the same choice for speech in all but rare cases.       */
+#define COARSE 8u
 static uint32_t best_offset(void)
 {
     float best = -1e30f;
     uint32_t best_d = 0;
-    for (uint32_t d = 0; d <= s_search; d += CORR_STEP) {
-        const int16_t *x = s_in + d * 2u;
-        int64_t corr = 0, energy = 1;
-        for (uint32_t i = 0; i < s_ovl; i += CORR_STEP) {
-            int32_t a = (int32_t)s_tail[i * 2u] + s_tail[i * 2u + 1u];
-            int32_t b = (int32_t)x[i * 2u] + x[i * 2u + 1u];
-            corr   += (int64_t)a * b;
-            energy += (int64_t)b * b;
-        }
-        /* corr / sqrt(energy), compared without the square root:
-         * sign(corr) * corr^2 / energy.                                   */
-        float c = (float)corr;
-        float score = c * (c < 0 ? -c : c) / (float)energy;
-        if (score > best) { best = score; best_d = d; }
+    for (uint32_t d = 0; d <= s_search; d += COARSE) {
+        float sc = match_at(d);
+        if (sc > best) { best = sc; best_d = d; }
+    }
+    uint32_t lo = best_d > COARSE ? best_d - COARSE + CORR_STEP : 0;
+    uint32_t hi = best_d + COARSE - CORR_STEP;
+    if (hi > s_search) hi = s_search;
+    for (uint32_t d = lo; d <= hi; d += CORR_STEP) {
+        if (d == best_d) continue;
+        float sc = match_at(d);
+        if (sc > best) { best = sc; best_d = d; }
     }
     return best_d;
 }

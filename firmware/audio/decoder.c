@@ -8,6 +8,7 @@
  */
 #include "decoder.h"
 #include "ff.h"                     /* FatFs                              */
+#include "diag.h"                   /* 3.1.0: watchdog kick in long seeks */
 
 /* 2.6.0: minimp3 synthesises in float; take that directly instead of the
  * 16-bit rounded output (MP3 carries more than 16 bits of resolution).  */
@@ -23,6 +24,7 @@
 #include "ogg_min.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -120,8 +122,59 @@ typedef struct {
     uint16_t     preskip_orig;      /* from OpusHead, for seek maths     */
 } opus_state_t;
 
+/* 3.1.0: MP3 length without reading the file, and a seek map.
+ *
+ * 3.0.0 asked dr_mp3 for the length (it walks every frame of a file with
+ * no Xing/Info frame count: all 170 MB of a 3-hour podcast) and seeked
+ * through dr_mp3 (no seek table: every backward seek decodes from the
+ * start of the file, a resume at 2 h decoded 2 h of audio). The main loop
+ * stood still for minutes and the player looked crashed.
+ *
+ * Now:
+ *  - length: the Xing/Info frame count when there is one, else the audio
+ *    bytes over the average frame size of 8 short samples across the file
+ *    (exact for constant bitrate, an estimate for VBR without a header);
+ *  - seek map: frame starts (byte, PCM frame) at least `step` apart,
+ *    noted for free while the file plays and while a seek skips forward.
+ *    Up to MP3_MAP_MAX; when full every other one goes and step doubles.
+ *    Podcasts keep their map on the card (podcast.c), so a resume next
+ *    week starts from a nearby frame;
+ *  - seek: from the nearest map entry or the current frame (whichever is
+ *    closer below the target), skipping frames by header only - minimp3
+ *    still restores the bit reservoir - then MP3_LEAD frames decoded so
+ *    the first audible frame is clean. A target more than MP3_JUMP_S
+ *    beyond both is reached by a byte jump: exact for constant bitrate
+ *    (the frame number follows from the byte), through the Xing TOC or
+ *    the average frame size for VBR (then within a few seconds; the map
+ *    only takes entries again once the position is exact).              */
+#define MP3_MAP_MAX   256u
+#define MP3_LEAD        4u           /* frames decoded before the target:
+                                        * 2 was not enough at 576 per frame */
+#define MP3_JUMP_S     45u           /* gap above which a seek jumps      */
+#define MP3_MAP_MAGIC 0x31534D50u    /* "PMS1"                            */
+
+typedef struct { uint32_t pos, frame; } mp3_anchor_t;
+
+typedef struct {
+    drmp3        d;
+    uint32_t     first, end;         /* audio bytes [first, end)          */
+    uint32_t     spf, rate;          /* PCM frames per MP3 frame, Hz      */
+    uint64_t     total;              /* PCM frames incl. delay, 0 unknown */
+    uint32_t     cbr_num, cbr_den;   /* CBR: frame bytes = num / den      */
+    float        bpf;                /* average frame bytes (any file)    */
+    bool         cbr, has_toc, exact;
+    uint8_t      toc[100];
+    uint32_t     step;               /* min PCM frames between entries    */
+    uint16_t     n, changes;
+    mp3_anchor_t a[MP3_MAP_MAX];
+    /* the last minute of playback, a frame start every ~2 s: short jumps
+     * back ("-10 s") start right there, however sparse the map is        */
+    mp3_anchor_t recent[32];
+    uint8_t      r_head, r_n;
+} mp3_state_t;
+
 static union {
-    drmp3        mp3;
+    mp3_state_t  mp3;
     drflac      *flac;
     wav_state_t  wav;
     aac_state_t  aac;
@@ -409,6 +462,433 @@ static uint32_t wav_read(int32_t *pcm, uint32_t max_frames)
     return n;
 }
 
+/* ---- 3.1.0: MP3 geometry, frame stepping, seek map (see mp3_state_t) ---- */
+
+/* decoder.c is built -O2 for the decode loops; this seek/open code runs
+ * once per open or seek, so it is kept small (flash is ~96 % used).       */
+#define MP3_COLD __attribute__((cold, noinline, optimize("Os")))
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+static int mp3_frame_len(const uint8_t *h)
+{
+    return drmp3_hdr_frame_bytes(h, 0) + drmp3_hdr_padding(h);   /* 0: free format */
+}
+
+/* First offset >= `from` holding a frame header followed by a matching one. */
+MP3_COLD static int mp3_sync(const uint8_t *b, int n, int from)
+{
+    for (int i = from; i + 4 <= n; i++) {
+        if (b[i] != 0xFF || !drmp3_hdr_valid(b + i)) continue;
+        int fb = mp3_frame_len(b + i);
+        if (fb > 4 && i + fb + 4 <= n && drmp3_hdr_compare(b + i, b + i + fb)) return i;
+    }
+    return -1;
+}
+
+/* Xing TOC (VBR): 100 entries, file fraction (/256) at each percent of time. */
+MP3_COLD static void mp3_read_toc(void)
+{
+    mp3_state_t *x = &u.mp3;
+    uint8_t *b = s_scratch.b;
+    UINT br = 0;
+    uint32_t at = 0;
+    if (f_lseek(&s_fil, 0) != FR_OK || f_read(&s_fil, b, 10, &br) != FR_OK || br < 10) return;
+    if (!memcmp(b, "ID3", 3))
+        at = 10u + ((uint32_t)(b[6] & 0x7F) << 21 | (uint32_t)(b[7] & 0x7F) << 14 |
+                    (uint32_t)(b[8] & 0x7F) << 7  | (b[9] & 0x7F)) + ((b[5] & 0x10) ? 10u : 0u);
+    if (f_lseek(&s_fil, at) != FR_OK || f_read(&s_fil, b, 4096, &br) != FR_OK) return;
+    int i = mp3_sync(b, (int)br, 0);
+    if (i < 0) return;
+    const uint8_t *h = b + i;
+    int side = DRMP3_HDR_TEST_MPEG1(h) ? (DRMP3_HDR_IS_MONO(h) ? 17 : 32)
+                                       : (DRMP3_HDR_IS_MONO(h) ? 9 : 17);
+    const uint8_t *t = h + 4 + (DRMP3_HDR_IS_CRC(h) ? 2 : 0) + side;
+    if ((int)(t - b) + 120 > (int)br || memcmp(t, "Xing", 4)) return;
+    uint32_t flags = be32(t + 4);
+    t += 8;
+    if (flags & 1u) t += 4;                     /* frames (dr_mp3 has them) */
+    if (flags & 2u) t += 4;                     /* bytes                    */
+    if (!(flags & 4u)) return;
+    memcpy(x->toc, t, 100);
+    for (int k = 1; k < 100; k++) if (x->toc[k] < x->toc[k - 1]) return;   /* not monotonic */
+    x->has_toc = true;
+}
+
+/* Length and frame size without reading the file: the Xing/Info count, or
+ * the audio bytes over the mean frame size of 8 x 4 KB samples spread
+ * across it. All samples at one bitrate (and no Xing "VBR" header) = CBR,
+ * where byte <-> frame is exact.                                          */
+MP3_COLD static void mp3_geometry(void)
+{
+    mp3_state_t *x = &u.mp3;
+    drmp3 *m = &x->d;
+    memset(&x->first, 0, sizeof *x - offsetof(mp3_state_t, first));   /* all but dr_mp3 */
+    uint64_t end = m->streamLength != DRMP3_UINT64_MAX ? m->streamLength : f_size(&s_fil);
+    if (end > 0xFFFFFFF0u) end = 0xFFFFFFF0u;          /* map entries are 32-bit */
+    x->first = (uint32_t)m->streamStartOffset;
+    x->end   = (uint32_t)end;
+    x->rate  = m->sampleRate;
+    x->spf   = 1152;
+    x->total = m->totalPCMFrameCount != DRMP3_UINT64_MAX ? m->totalPCMFrameCount : 0;
+    x->exact = true;
+    x->step = x->rate ? x->rate * 5u : 220500u;
+    if (s_probe || x->end <= x->first || !x->rate) return;   /* library check: open only */
+
+    uint8_t *b = s_scratch.b;
+    uint64_t bytes = 0, frames = 0;
+    unsigned kbps0 = 0;
+    bool same = true;
+    float seg_bpf[8];                            /* mean frame size per 1/8  */
+    for (unsigned k = 0; k < 8; k++) {
+        uint64_t b0 = bytes, f0 = frames;
+        uint32_t at = x->first + (uint32_t)((uint64_t)(x->end - x->first) * k / 8u);
+        UINT br = 0;
+        if (f_lseek(&s_fil, at) != FR_OK || f_read(&s_fil, b, 4096, &br) != FR_OK) break;
+        int n = (int)br;
+        if (at + (uint32_t)n > x->end) n = (int)(x->end - at);
+        int i = mp3_sync(b, n, 0);
+        while (i >= 0 && i + 4 <= n && drmp3_hdr_valid(b + i)) {
+            const uint8_t *h = b + i;
+            int fb = mp3_frame_len(h);
+            if (fb <= 4 || i + fb > n) break;
+            if (i + fb + 4 <= n && !drmp3_hdr_compare(h, h + fb)) break;
+            unsigned kb = drmp3_hdr_bitrate_kbps(h);
+            if (!kbps0) {
+                kbps0   = kb;
+                x->spf  = drmp3_hdr_frame_samples(h);
+                x->rate = drmp3_hdr_sample_rate_hz(h);
+            } else if (kb != kbps0) {
+                same = false;
+            }
+            bytes += (uint64_t)fb;
+            frames++;
+            i += fb;
+        }
+        seg_bpf[k] = frames > f0 ? (float)(bytes - b0) / (float)(frames - f0) : 0.0f;
+    }
+    if (frames) x->bpf = (float)bytes / (float)frames;
+    x->cbr = frames && same && kbps0 && !m->isVBR;
+    if (x->cbr) {
+        x->cbr_num = x->spf * kbps0 * 125u;      /* bytes per frame = num/den */
+        x->cbr_den = x->rate;
+        x->bpf     = (float)x->cbr_num / (float)x->cbr_den;
+    }
+    if (m->isVBR) mp3_read_toc();
+    if (!x->cbr && !x->has_toc && x->bpf > 1.0f) {
+        /* VBR without a Xing TOC: one from the 8 samples - each eighth of
+         * the bytes at its own mean frame size (a lone average was ~18 s
+         * off on a strongly varying file; this is ~3 s).                  */
+        float span = (float)(x->end - x->first), t[9] = { 0 };
+        for (unsigned k = 0; k < 8; k++)
+            t[k + 1] = t[k] + span / 8.0f / (seg_bpf[k] > 1.0f ? seg_bpf[k] : x->bpf);
+        unsigned k = 0;
+        for (unsigned i = 0; i < 100; i++) {
+            float want = t[8] * (float)i / 100.0f;
+            while (k < 7 && t[k + 1] <= want) k++;
+            float frac = ((float)k + (want - t[k]) / (t[k + 1] - t[k])) / 8.0f;
+            x->toc[i] = (uint8_t)(frac * 256.0f > 255.0f ? 255.0f : frac * 256.0f);
+        }
+        x->has_toc = true;
+        if (!x->total) x->total = (uint64_t)t[8] * x->spf;
+    }
+    if (!x->total && x->bpf > 1.0f)
+        x->total = (uint64_t)((float)(x->end - x->first) / x->bpf) * x->spf;
+    x->step = x->rate * 5u;                      /* an entry every 5 s, or   */
+    if (x->total / (MP3_MAP_MAX - 8u) > x->step)  /* spread over the map      */
+        x->step = (uint32_t)(x->total / (MP3_MAP_MAX - 8u));
+    f_lseek(&s_fil, (FSIZE_t)m->streamCursor);   /* where dr_mp3 reads next  */
+}
+
+/* dr_mp3's input buffer: top up (or, with force, add to) what it holds.   */
+MP3_COLD static void mp3_refill(drmp3 *m, bool force)
+{
+    if (m->atEnd || (!force && m->dataSize >= DRMP3_MIN_DATA_CHUNK_SIZE)) return;
+    if (m->pData && m->dataConsumed) memmove(m->pData, m->pData + m->dataConsumed, m->dataSize);
+    m->dataConsumed = 0;
+    if (m->dataCapacity < DRMP3_DATA_CHUNK_SIZE || m->dataSize == m->dataCapacity) {
+        size_t cap = m->dataCapacity < DRMP3_DATA_CHUNK_SIZE ? DRMP3_DATA_CHUNK_SIZE
+                                                             : m->dataCapacity + DRMP3_DATA_CHUNK_SIZE;
+        uint8_t *p = drmp3__realloc_from_callbacks(m->pData, cap, m->dataCapacity, &m->allocationCallbacks);
+        if (!p) { m->atEnd = DRMP3_TRUE; return; }
+        m->pData = p;
+        m->dataCapacity = cap;
+    }
+    size_t got = drmp3__on_read_clamped(m, m->pData + m->dataSize, m->dataCapacity - m->dataSize);
+    if (!got && (force || !m->dataSize)) m->atEnd = DRMP3_TRUE;
+    m->dataSize += got;
+}
+
+/* One MP3 frame: decoded into pcm, or (pcm NULL) parsed by header only -
+ * minimp3 still keeps the bit reservoir. Unlike dr_mp3's loop, a frame
+ * that can't be decoded (no reservoir yet, right after a jump) is still
+ * counted, so the frame numbering stays true. Returns PCM frames, 0 = end. */
+MP3_COLD static uint32_t mp3_step(drmp3 *m, float *pcm)
+{
+    for (;;) {
+        mp3_refill(m, false);
+        if (!m->dataSize) return 0;
+        drmp3dec_frame_info info;
+        memset(&info, 0, sizeof info);
+        int got = drmp3dec_decode_frame(&m->decoder, m->pData + m->dataConsumed,
+                                        (int)m->dataSize, pcm, &info);
+        m->dataConsumed += (size_t)info.frame_bytes;
+        m->dataSize     -= (size_t)info.frame_bytes;
+        if (info.sample_rate) {                  /* a frame was there        */
+            uint32_t n = got > 0 ? (uint32_t)got : u.mp3.spf;
+            if (got <= 0 && pcm) memset(pcm, 0, n * (info.channels ? info.channels : 2) * sizeof(float));
+            m->mp3FrameChannels   = (drmp3_uint32)info.channels;
+            m->mp3FrameSampleRate = (drmp3_uint32)info.sample_rate;
+            m->pcmFramesConsumedInMP3Frame  = 0;
+            m->pcmFramesRemainingInMP3Frame = n;
+            return n;
+        }
+        if (info.frame_bytes == 0) {             /* a frame runs past the data */
+            if (m->atEnd) return 0;
+            size_t had = m->dataSize;
+            mp3_refill(m, true);
+            if (m->dataSize == had) return 0;
+        }
+    }
+}
+
+MP3_COLD static bool mp3_reset_at(drmp3 *m, uint64_t pos)
+{
+    if (!drmp3__on_seek_64(m, pos, DRMP3_SEEK_SET)) return false;
+    drmp3_reset(m);
+    m->dataConsumed = 0;
+    return true;
+}
+
+/* Note a frame start (byte, PCM frame incl. delay) in the map.             */
+static void mp3_map_note(uint64_t pos, uint64_t frame)
+{
+    mp3_state_t *x = &u.mp3;
+    if (!x->exact || frame < x->step || frame > 0xFFFFFFFFu || pos < x->first || pos >= x->end)
+        return;
+    for (;;) {
+        uint32_t lo = 0, hi = x->n;              /* first entry after frame  */
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2u;
+            if (x->a[mid].frame <= frame) lo = mid + 1u; else hi = mid;
+        }
+        if (lo && frame - x->a[lo - 1u].frame < x->step) return;
+        if (lo < x->n && x->a[lo].frame - frame < x->step) return;
+        if (x->n < MP3_MAP_MAX) {
+            memmove(&x->a[lo + 1u], &x->a[lo], (x->n - lo) * sizeof x->a[0]);
+            x->a[lo].pos   = (uint32_t)pos;
+            x->a[lo].frame = (uint32_t)frame;
+            x->n++;
+            x->changes++;
+            return;
+        }
+        uint32_t j = 0;                          /* full: every other one    */
+        for (uint32_t i = 0; i < x->n; i += 2u) x->a[j++] = x->a[i];
+        x->n = (uint16_t)j;
+        x->step *= 2u;
+        x->changes++;
+    }
+}
+
+static void mp3_recent_note(uint64_t pos, uint64_t frame)
+{
+    mp3_state_t *x = &u.mp3;
+    if (frame > 0xFFFFFFFFu || pos >= x->end) return;
+    if (x->r_n) {
+        const mp3_anchor_t *last = &x->recent[(x->r_head + 31u) & 31u];
+        if (frame < (uint64_t)last->frame + x->rate * 2u && frame >= last->frame) return;
+    }
+    x->recent[x->r_head] = (mp3_anchor_t){ (uint32_t)pos, (uint32_t)frame };
+    x->r_head = (uint8_t)((x->r_head + 1u) & 31u);
+    if (x->r_n < 32u) x->r_n++;
+}
+
+MP3_COLD static uint64_t mp3_byte_for(uint64_t f)
+{
+    mp3_state_t *x = &u.mp3;
+    if (x->cbr) return x->first + (f / x->spf) * x->cbr_num / x->cbr_den;
+    float span = (float)(x->end - x->first);
+    if (x->has_toc && x->total) {
+        float pct = (float)f * 100.0f / (float)x->total;
+        if (pct < 0.0f) pct = 0.0f;
+        if (pct > 99.99f) pct = 99.99f;
+        int i = (int)pct;
+        float a = x->toc[i], b = i < 99 ? (float)x->toc[i + 1] : 256.0f;
+        return x->first + (uint64_t)((a + (b - a) * (pct - (float)i)) * span / 256.0f);
+    }
+    return x->first + (uint64_t)((float)(f / x->spf) * x->bpf);
+}
+
+/* PCM frame (incl. delay) of the MP3 frame starting at `byte`.            */
+MP3_COLD static uint64_t mp3_frame_for(uint64_t byte)
+{
+    mp3_state_t *x = &u.mp3;
+    uint64_t off = byte > x->first ? byte - x->first : 0;
+    if (x->cbr) return (off * x->cbr_den + x->cbr_num / 2u) / x->cbr_num * x->spf;
+    if (x->has_toc && x->total) {
+        float b256 = (float)off * 256.0f / (float)(x->end - x->first);
+        int i = 0;
+        while (i < 99 && x->toc[i + 1] <= b256) i++;
+        float a = x->toc[i], b = i < 99 ? (float)x->toc[i + 1] : 256.0f;
+        float pct = (float)i + (b > a ? (b256 - a) / (b - a) : 0.0f);
+        return (uint64_t)(pct / 100.0f * (float)x->total) / x->spf * x->spf;
+    }
+    return (uint64_t)((float)off / x->bpf) * x->spf;
+}
+
+/* Seek to output frame *io (delay excluded); *io = where it landed.       */
+MP3_COLD static bool mp3_seek_to(uint64_t *io)
+{
+    mp3_state_t *x = &u.mp3;
+    drmp3 *m = &x->d;
+    if (!x->spf) return false;
+    uint64_t target = *io + m->delayInPCMFrames;
+    if (x->total && target >= x->total) target = x->total - 1u;
+    const uint64_t lead = (uint64_t)MP3_LEAD * x->spf;
+    const uint64_t goal = target > lead ? target - lead : 0;
+
+    /* start from: the stream start, the nearest map entry below the goal,
+     * or the end of the current frame - whichever is closest.             */
+    uint64_t from_pos = x->first, from = 0;
+    uint32_t lo = 0, hi = x->n;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2u;
+        if (x->a[mid].frame <= goal) lo = mid + 1u; else hi = mid;
+    }
+    if (lo) { from_pos = x->a[lo - 1u].pos; from = x->a[lo - 1u].frame; }
+    bool from_recent = false;
+    for (uint32_t i = 0; i < x->r_n; i++)        /* the last minute played   */
+        if (x->recent[i].frame <= goal && x->recent[i].frame > from) {
+            from_pos = x->recent[i].pos;
+            from = x->recent[i].frame;
+            from_recent = true;
+        }
+    uint64_t here = m->currentPCMFrame + m->pcmFramesRemainingInMP3Frame;
+    bool use_here = !m->atEnd && here <= goal && here >= from && here > 0;
+    uint64_t reset_frame = UINT64_MAX;            /* no reset: no lead needed */
+
+    if (goal - (use_here ? here : from) > (uint64_t)MP3_JUMP_S * x->rate &&
+        x->bpf > 1.0f && x->total) {
+        /* Far: jump by bytes, a little before the estimate (the sync
+         * search goes forward), and take the frame number from the byte. */
+        uint64_t margin = x->cbr ? 0 : (uint64_t)x->rate * 2u;
+        uint64_t byte = mp3_byte_for(goal > margin ? goal - margin : 0);
+        byte = byte > x->first + 16u ? byte - 16u : x->first;
+        if (!mp3_reset_at(m, byte)) return false;
+        uint32_t k = mp3_step(m, NULL);
+        if (!k) return false;
+        const uint8_t *h = m->decoder.header;
+        uint64_t next = m->streamCursor - m->dataSize;
+        uint64_t len = (h[0] == 0xFF && mp3_frame_len(h) > 4) ? (uint64_t)mp3_frame_len(h) : (uint64_t)x->bpf;
+        uint64_t f = mp3_frame_for(next > len ? next - len : x->first);
+        reset_frame = f;
+        m->currentPCMFrame = f + k;
+        m->pcmFramesConsumedInMP3Frame  = k;
+        m->pcmFramesRemainingInMP3Frame = 0;
+        x->exact = x->cbr;
+        if (!x->exact) x->r_n = 0;                /* a new (estimated) timeline */
+    } else if (!use_here) {
+        if (!mp3_reset_at(m, from_pos)) return false;
+        m->currentPCMFrame = from;
+        reset_frame = from;
+        if (!from_recent) {                       /* map entries are exact;  */
+            if (!x->exact) x->r_n = 0;            /* recent ones share the   */
+            x->exact = true;                      /* timeline being played   */
+        }
+    } else {
+        m->currentPCMFrame = here;                /* drop the current frame's rest */
+        m->pcmFramesConsumedInMP3Frame += m->pcmFramesRemainingInMP3Frame;
+        m->pcmFramesRemainingInMP3Frame = 0;
+    }
+
+    /* header-only skip up to the lead-in, noting map entries on the way   */
+    uint32_t steps = 0;
+    while (m->currentPCMFrame + x->spf <= goal) {
+        mp3_map_note(m->streamCursor - m->dataSize, m->currentPCMFrame);
+        uint32_t k = mp3_step(m, NULL);
+        if (!k) break;                            /* end of file             */
+        m->currentPCMFrame += k;
+        m->pcmFramesConsumedInMP3Frame  = k;
+        m->pcmFramesRemainingInMP3Frame = 0;
+        if (!(++steps & 255u)) diag_wd_kick();
+    }
+
+    /* After a mid-stream reset the first frames lack their bit reservoir:
+     * decode MP3_LEAD of them before the first one that is heard.        */
+    uint64_t want = target;
+    if (reset_frame != UINT64_MAX && reset_frame > 0 && want < reset_frame + lead)
+        want = reset_frame + lead;
+    if (want < m->currentPCMFrame) want = m->currentPCMFrame;
+    for (;;) {
+        uint64_t f = m->currentPCMFrame;
+        uint32_t k = mp3_step(m, (float *)m->pcmFrames);
+        if (!k) { m->pcmFramesRemainingInMP3Frame = 0; break; }
+        if (f + k > want) {
+            uint32_t into = (uint32_t)(want - f);
+            m->currentPCMFrame = want;
+            m->pcmFramesConsumedInMP3Frame  = into;
+            m->pcmFramesRemainingInMP3Frame = k - into;
+            break;
+        }
+        m->currentPCMFrame = f + k;
+        m->pcmFramesConsumedInMP3Frame  = k;
+        m->pcmFramesRemainingInMP3Frame = 0;
+    }
+    uint64_t at = m->currentPCMFrame;
+    *io = at > m->delayInPCMFrames ? at - m->delayInPCMFrames : 0;
+    return true;
+}
+
+/* ---- seek map export / import (podcasts keep it on the card) ------------- */
+
+typedef struct { uint32_t magic, size, first, spf, rate, step, n; } mp3_map_hdr_t;
+
+MP3_COLD uint32_t dec_seekmap_export(void *buf, uint32_t max)
+{
+    if (s_info.format != DEC_FMT_MP3 || !s_fil_open || !u.mp3.n) return 0;
+    mp3_state_t *x = &u.mp3;
+    uint32_t need = (uint32_t)sizeof(mp3_map_hdr_t) + x->n * (uint32_t)sizeof(mp3_anchor_t);
+    if (need > max) return 0;
+    mp3_map_hdr_t h = { MP3_MAP_MAGIC, (uint32_t)f_size(&s_fil), x->first, x->spf,
+                        x->rate, x->step, x->n };
+    memcpy(buf, &h, sizeof h);
+    memcpy((uint8_t *)buf + sizeof h, x->a, x->n * sizeof(mp3_anchor_t));
+    return need;
+}
+
+MP3_COLD bool dec_seekmap_import(const void *buf, uint32_t len)
+{
+    if (s_info.format != DEC_FMT_MP3 || !s_fil_open || len < sizeof(mp3_map_hdr_t)) return false;
+    mp3_state_t *x = &u.mp3;
+    mp3_map_hdr_t h;
+    memcpy(&h, buf, sizeof h);
+    if (h.magic != MP3_MAP_MAGIC || h.size != (uint32_t)f_size(&s_fil) || h.first != x->first ||
+        h.spf != x->spf || h.rate != x->rate || !h.step || h.n > MP3_MAP_MAX ||
+        len < sizeof h + h.n * sizeof(mp3_anchor_t))
+        return false;
+    const uint8_t *a = (const uint8_t *)buf + sizeof h;
+    uint32_t prev = 0;
+    for (uint32_t i = 0; i < h.n; i++) {          /* check all, then take it  */
+        mp3_anchor_t e;
+        memcpy(&e, a + i * sizeof e, sizeof e);
+        if (e.pos < x->first || e.pos >= x->end || (i && e.frame <= prev)) return false;
+        prev = e.frame;
+    }
+    memcpy(x->a, a, h.n * sizeof(mp3_anchor_t));
+    x->n = (uint16_t)h.n;
+    x->step = h.step;
+    x->changes = 0;
+    return true;
+}
+
+uint32_t dec_seekmap_changes(void)
+{
+    return s_info.format == DEC_FMT_MP3 ? u.mp3.changes : 0;
+}
+
 /* ---- open ------------------------------------------------------------------- */
 
 bool dec_open(const char *path, dec_info_t *info)
@@ -430,14 +910,24 @@ bool dec_open(const char *path, dec_info_t *info)
 
     switch (s_info.format) {
     case DEC_FMT_MP3: {
-        if (!drmp3_init(&u.mp3, (drmp3_read_proc)file_read, mp3_seek,
+        if (!drmp3_init(&u.mp3.d, (drmp3_read_proc)file_read, mp3_seek,
                         mp3_tell, NULL, NULL, NULL))
             { s_err = "Damaged MP3"; goto fail; }
-        s_info.sample_rate = u.mp3.sampleRate;
-        s_info.channels    = (uint8_t)u.mp3.channels;
-        drmp3_uint64 nf = s_probe ? 0 : drmp3_get_pcm_frame_count(&u.mp3);
-        if (nf && u.mp3.sampleRate)
-            s_info.duration_ms = (uint32_t)(nf * 1000u / u.mp3.sampleRate);
+        /* 3.1.0: dr_mp3 0.7.3 sets streamCursor back to the end of a
+         * Xing/Info frame while its buffer still holds the 64 KB read past
+         * it - from then on its byte position is 64 KB low (and the ID3v1
+         * clamp is off by as much). The file position is the truth.       */
+        u.mp3.d.streamCursor = (drmp3_uint64)f_tell(&s_fil);
+        s_info.sample_rate = u.mp3.d.sampleRate;
+        s_info.channels    = (uint8_t)u.mp3.d.channels;
+        /* 3.1.0: no whole-file scan (see mp3_state_t)                    */
+        mp3_geometry();
+        if (u.mp3.total && s_info.sample_rate) {
+            uint64_t t = u.mp3.total;
+            uint32_t trim = u.mp3.d.delayInPCMFrames + u.mp3.d.paddingInPCMFrames;
+            if (t > trim) t -= trim;
+            s_info.duration_ms = (uint32_t)(t * 1000u / s_info.sample_rate);
+        }
         break;
     }
     case DEC_FMT_FLAC:
@@ -734,11 +1224,21 @@ uint32_t dec_read(int32_t *pcm, uint32_t max_frames)
     case DEC_FMT_MP3: {
         /* dr_mp3 float -> 32-bit slots, rounded, saturated               */
         float *tmp = s_scratch.f;
-        const uint8_t ch = (uint8_t)u.mp3.channels;
+        const uint8_t ch = (uint8_t)u.mp3.d.channels;
+        drmp3 *m = &u.mp3.d;
         while (n < max_frames) {
             uint32_t want = max_frames - n;
+            /* 3.1.0: stop at MP3 frame ends, and note each frame start in
+             * the seek map as it goes by (it keeps only one per step).    */
+            if (m->pcmFramesRemainingInMP3Frame) {
+                if (want > m->pcmFramesRemainingInMP3Frame) want = m->pcmFramesRemainingInMP3Frame;
+            } else {
+                mp3_map_note(m->streamCursor - m->dataSize, m->currentPCMFrame);
+                mp3_recent_note(m->streamCursor - m->dataSize, m->currentPCMFrame);
+                if (want > u.mp3.spf) want = u.mp3.spf;
+            }
             if (want > 1152) want = 1152;
-            drmp3_uint64 got = drmp3_read_pcm_frames_f32(&u.mp3, want, tmp);
+            drmp3_uint64 got = drmp3_read_pcm_frames_f32(m, want, tmp);
             if (!got) break;
             for (uint32_t i = 0; i < got; i++) {
                 float l = tmp[i * ch], r = (ch >= 2) ? tmp[i * ch + 1] : l;
@@ -790,7 +1290,7 @@ bool dec_seek_ms(uint32_t ms)
     uint64_t frame = (uint64_t)ms * s_info.sample_rate / 1000u;
     bool ok = false;
     switch (s_info.format) {
-    case DEC_FMT_MP3:  ok = drmp3_seek_to_pcm_frame(&u.mp3, frame);      break;
+    case DEC_FMT_MP3:  ok = mp3_seek_to(&frame);                        break;   /* 3.1.0 */
     case DEC_FMT_FLAC: ok = drflac_seek_to_pcm_frame(u.flac, frame);     break;
     case DEC_FMT_WAV:
         if (frame > u.wav.frames) frame = u.wav.frames;
@@ -876,7 +1376,7 @@ uint32_t dec_tell_ms(void)
 void dec_close(void)
 {
     switch (s_info.format) {
-    case DEC_FMT_MP3:  drmp3_uninit(&u.mp3);                     break;
+    case DEC_FMT_MP3:  drmp3_uninit(&u.mp3.d);                     break;
     case DEC_FMT_FLAC: if (u.flac) drflac_close(u.flac);         break;
     case DEC_FMT_M4A:  mp4idx_close(&u.aac.idx);                 /* falls through */
     case DEC_FMT_AAC:  if (u.aac.hdec) AACFreeDecoder(u.aac.hdec); break;

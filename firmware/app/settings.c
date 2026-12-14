@@ -87,10 +87,34 @@ static uint32_t s_mount_seq;
 
 settings_t *settings_get(void) { return &s_cfg; }
 
-static const uint16_t k_speeds[SETTINGS_SPEED_COUNT] = { 80, 100, 120, 150, 175, 200 };
+static const uint16_t k_speeds[SETTINGS_SPEED_COUNT] = { 80, 100, 105, 115, 120, 150, 175, 200 };
 uint16_t settings_speed_x100(uint8_t idx)
 {
     return k_speeds[idx < SETTINGS_SPEED_COUNT ? idx : 1];
+}
+
+/* 3.1.0: 2.7-3.0 stored the index into { 80, 100, 120, 150, 175, 200 }. */
+static uint8_t speed_from_old_index(unsigned i)
+{
+    static const uint8_t map[6] = { 0, 1, 4, 5, 6, 7 };
+    return i < 6u ? map[i] : 1u;
+}
+
+/* settings.txt: "1.15" (3.1.0) or an old index ("2" = 1.2x).            */
+static uint8_t speed_from_text(const char *v)
+{
+    if (!strchr(v, '.')) return speed_from_old_index((unsigned)atoi(v));
+    unsigned x100 = (unsigned)atoi(v) * 100u;
+    const char *f = strchr(v, '.') + 1;
+    if (f[0] >= '0' && f[0] <= '9') { x100 += (unsigned)(f[0] - '0') * 10u;
+        if (f[1] >= '0' && f[1] <= '9') x100 += (unsigned)(f[1] - '0'); }
+    uint8_t best = 1;
+    unsigned bd = 1000;
+    for (uint8_t i = 0; i < SETTINGS_SPEED_COUNT; i++) {
+        unsigned d = k_speeds[i] > x100 ? k_speeds[i] - x100 : x100 - k_speeds[i];
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
 }
 
 /* ---- flash copy (2.7.0) ------------------------------------------------------ *
@@ -123,6 +147,8 @@ enum {
                                            so 2.8.0 records keep it on)     */
     FL_DEV = 1u << 13,                  /* 2.9.1: developer mode            */
     FL_ORGANISE = 1u << 14,             /* 3.0.0: sort Music folder         */
+    FL_SPEED8 = 1u << 15,               /* 3.1.0: pod_speed indexes the
+                                           8-entry table (else the old 6)  */
 };
 
 static bool        s_sd_1bit_session;   /* DAT0-only fallback in use      */
@@ -151,7 +177,7 @@ static void flash_pack(flash_cfg_t *f)
         (s_cfg.sw1_double ? FL_SW1_DOUBLE : 0) | (s_cfg.nav_on_press ? FL_ON_PRESS : 0) |
         (s_cfg.sd_4bit ? FL_SD_4BIT : 0) | (s_cfg.hp_highz ? FL_HP_HIGHZ : 0) |
         (s_cfg.art_gray ? 0 : FL_ART_BW) | (s_cfg.dev_mode ? FL_DEV : 0) |
-        (s_cfg.auto_organise ? FL_ORGANISE : 0));
+        (s_cfg.auto_organise ? FL_ORGANISE : 0) | FL_SPEED8);
     f->lab_mask = s_cfg.lab_mask;
     f->pl_pause = s_cfg.pl_pause;       f->pl_progress = s_cfg.pl_progress;
     f->pl_batt = s_cfg.pl_batt;         f->pl_tick = s_cfg.pl_tick;
@@ -165,7 +191,8 @@ static void flash_unpack(const flash_cfg_t *f)
     s_cfg.eq_preset = f->eq_preset;     s_cfg.text_size = f->text_size;
     s_cfg.ink = f->ink;
     s_cfg.halo = f->halo;               s_cfg.highlight = f->highlight;
-    s_cfg.pod_speed = f->pod_speed;     s_cfg.repeat_before_loop = f->repeat_before_loop;
+    s_cfg.pod_speed = (f->flags & FL_SPEED8) ? f->pod_speed : speed_from_old_index(f->pod_speed);
+    s_cfg.repeat_before_loop = f->repeat_before_loop;
     s_cfg.timer_min = f->timer_min;     s_cfg.timer_fade_s = f->timer_fade_s;
     s_cfg.quick_key = f->quick_key;     s_cfg.sd_clock_div = f->sd_clock_div;
     s_cfg.charge_ma = f->charge_ma;     s_cfg.batt_mah = f->batt_mah;
@@ -374,6 +401,7 @@ bool settings_format_card(void)
     FRESULT fr = f_mkfs("0:", &opt, work, wl);
     free(work);
     if (fr != FR_OK || !settings_mount()) return false;
+    f_setlabel("0:PAPERMP3");          /* 3.1.0: the card's name on a PC */
     static const char *const dirs[] = { "0:/Music", "0:/Playlists", "0:/Podcasts", "0:/Firmware" };
     for (unsigned i = 0; i < 4; i++) f_mkdir(dirs[i]);
     return true;
@@ -448,7 +476,7 @@ static void apply_kv(const char *k, const char *v)
     else if (!strcmp(k, "highlight"))     s_cfg.highlight = (uint8_t)atoi(v);
     else if (!strcmp(k, "spi_fast"))      s_cfg.spi_fast = atoi(v) != 0;
     else if (!strcmp(k, "hp_detect"))     s_cfg.hp_detect = atoi(v) != 0;
-    else if (!strcmp(k, "podcast_speed")) s_cfg.pod_speed = (uint8_t)atoi(v);
+    else if (!strcmp(k, "podcast_speed")) s_cfg.pod_speed = speed_from_text(v);
     else if (!strcmp(k, "repeat_before_loop")) s_cfg.repeat_before_loop = (uint8_t)atoi(v);
     else if (!strcmp(k, "timer_min"))     s_cfg.timer_min = (uint8_t)atoi(v);
     else if (!strcmp(k, "timer_fade_s"))  s_cfg.timer_fade_s = (uint8_t)atoi(v);
@@ -556,7 +584,7 @@ static void write_now(void)
     if (!s_mounted) { s_dirty = false; return; }
 
     s_wlen = 0;
-    put("# e-ink mp3 player settings (edit freely, one key=value per line)\n");
+    put("# PaperMP3 settings (edit freely, one key=value per line)\n");
     put("volume=%u\n",        s_cfg.volume);
     put("contrast=%u\n",      s_cfg.contrast);
     put("anim_speed=%u\n",    s_cfg.anim_speed);
@@ -600,8 +628,11 @@ static void write_now(void)
     put("spi_fast=%u\n",      s_cfg.spi_fast ? 1 : 0);
     put("# hp_detect: 1 = no playback while the headphone jack is empty\n");
     put("hp_detect=%u\n",     s_cfg.hp_detect ? 1 : 0);
-    put("# podcast_speed: 0 0.8x, 1 1.0x, 2 1.2x, 3 1.5x, 4 1.75x, 5 2.0x\n");
-    put("podcast_speed=%u\n", s_cfg.pod_speed);
+    put("# podcast_speed: 0.8, 1.0, 1.05, 1.15, 1.2, 1.5, 1.75 or 2.0\n");
+    {
+        unsigned sp = settings_speed_x100(s_cfg.pod_speed);
+        put("podcast_speed=%u.%02u\n", sp / 100u, sp % 100u);
+    }
     put("repeat_before_loop=%u\n", s_cfg.repeat_before_loop);
     put("# sleep timer: last duration (min), fade-out 0/10/30/60 s, finish the song first\n");
     put("timer_min=%u\n",     s_cfg.timer_min);

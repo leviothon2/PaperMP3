@@ -311,8 +311,8 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8],
                         uint8_t product_id[16], uint8_t product_rev[4])
 {
     (void)lun;
-    memcpy(vendor_id,  "EINKMP3 ", 8);
-    memcpy(product_id, "microSD         ", 16);
+    memcpy(vendor_id,  "PaperMP3", 8);           /* 3.1.0: exactly 8   */
+    memcpy(product_id, "microSD card    ", 16);
     memcpy(product_rev, "2.0 ", 4);
 }
 

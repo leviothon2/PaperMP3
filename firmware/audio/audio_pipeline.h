@@ -29,6 +29,7 @@ bool pipe_bit_perfect(void);              /* PCM, no conversion, no EQ    */
 bool pipe_start_dop(dsd_rate_t rate);
 void pipe_stop(void);
 void pipe_pause(bool paused);             /* keeps clocks, feeds silence  */
+void pipe_hold(bool on);                  /* 3.1.0: same, no codec mute   */
 bool pipe_paused(void);
 pipe_mode_t pipe_mode(void);
 

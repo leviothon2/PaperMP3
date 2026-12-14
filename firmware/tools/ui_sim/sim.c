@@ -221,6 +221,9 @@ static player_state_t p_state = PLAYER_STOPPED;
 static track_tags_t p_tags;
 static uint8_t p_art[ART_SIZE * ART_SIZE];
 static bool p_has_art = true, p_shuf, p_pod, p_file_list;
+static uint32_t p_art_key;                 /* 3.1.0: 3 songs per album/cover */
+static unsigned n_seek_rel, n_skip;
+static int32_t  seek_rel_sum;
 static uint32_t p_seq, p_tseq, p_pos, p_len = 247000, p_track, p_count = 12;
 static player_err_t p_err;
 static uint8_t p_timer;
@@ -243,7 +246,8 @@ static void load(uint32_t pos)
     memset(&p_tags, 0, sizeof p_tags);
     if (p_pod) { char path[256]; podcast_entry(pos, path, sizeof path); podcast_name(path, p_tags.title, sizeof p_tags.title); p_len = 2260000; p_has_art = false; }
     else { snprintf(p_tags.title, sizeof p_tags.title, "%s", k_songs[(pos * 5 + 4) % N(k_songs)]); snprintf(p_tags.artist, sizeof p_tags.artist, "%s", k_artists[pos % N(k_artists)]);
-           snprintf(p_tags.album, sizeof p_tags.album, "%s", k_albums[pos % N(k_albums)]); p_len = 200000 + pos * 17000; p_has_art = true; make_art(pos); }
+           snprintf(p_tags.album, sizeof p_tags.album, "%s", k_albums[pos % N(k_albums)]); p_len = 200000 + pos * 17000; p_has_art = true;
+           p_art_key = pos / 3u + 1u; make_art(p_art_key); }
     p_pos = 0; p_tseq++; p_seq++;
     p_state = hp_in || !cfg.hp_detect ? PLAYER_PLAYING : PLAYER_PAUSED;
     if (p_state == PLAYER_PAUSED) p_err = PLAYER_ERR_NO_HEADPHONES;
@@ -263,8 +267,10 @@ void player_toggle_pause(void)
     else if (p_state == PLAYER_PAUSED) { if (!player_output_allowed()) { p_err = PLAYER_ERR_NO_HEADPHONES; p_seq++; return; } p_state = PLAYER_PLAYING; }
     p_seq++;
 }
-void player_next(void) { if (p_track + 1 < p_count) load(p_track + 1); }
-void player_prev(void) { if (p_track) load(p_track - 1); }
+void player_next(void) { n_skip++; if (p_track + 1 < p_count) load(p_track + 1); }
+void player_prev(void) { n_skip++; if (p_track) load(p_track - 1); }
+bool player_seek_rel(int32_t d) { n_seek_rel++; seek_rel_sum += d; p_pos = (uint32_t)((int32_t)p_pos + d < 0 ? 0 : (int32_t)p_pos + d); p_seq++; return true; }
+uint32_t player_art_key(void) { return p_has_art ? p_art_key : 0; }
 void player_stop(void) { p_state = PLAYER_STOPPED; p_seq++; }
 uint8_t player_volume_step(void) { return (uint8_t)((cfg.volume * 16u + 50u) / 100u); }
 uint32_t player_skipped(void) { return 2; }
@@ -319,6 +325,8 @@ uint32_t fwu_list(fwu_file_t *o, uint32_t max) { (void)max; snprintf(o[0].name, 
 bool fwu_install(const char *n, fwu_progress_cb cb, const char **e) { (void)n; (void)cb; *e = "sim"; return false; }
 bool fwu_switch_previous(const char **e) { *e = "sim"; return false; }
 void diag_note_reset(diag_reset_t k) { (void)k; }
+void diag_wd_hold(bool h) { (void)h; }
+uint32_t diag_stack_peak(void) { return 14000; }
 void diag_summary(char *b, int l) { snprintf(b, l, "power on"); }
 bool npm1300_set_charge_current(uint16_t ma) { (void)ma; return true; }
 bool npm1300_set_no_ntc(bool n) { (void)n; return true; }
@@ -380,7 +388,7 @@ int main(void)
     ui_splash();                               shot_now("splash");
     ui_init(true, true);
     poll();                                    shot("main_menu");
-    CHECK(title_is("e.player"), "main title");
+    CHECK(title_is("PaperMP3"), "main title");
 
     /* wrap-around: up from the first row lands on Device settings, down from it on the first */
     UP();                                      shot("main_menu_wrapped_to_bottom");
@@ -618,6 +626,61 @@ int main(void)
         unsigned f1 = n_full;
         BACK(); now_ms += 2000; poll();
         CHECK(n_full > f1, "song -> menu: full refresh");
+    }
+
+    /* 3.1.0: the next song with the same cover (an album played through)
+     * is a partial update; a new cover still gets the clean refresh       */
+    {
+        key(BTN_SW1, BTN_EV_LONG); now_ms += 2000; poll();        /* song 3, album 2 */
+        unsigned f0 = n_full;
+        player_next(); now_ms += 2000; poll();                   /* song 4, album 2 */
+        CHECK(n_full == f0, "same cover: no clean refresh between songs");
+        shot("np_same_album_next");
+        player_next(); player_next(); now_ms += 2000; poll();    /* song 6, album 3 */
+        CHECK(n_full > f0, "new cover: clean refresh");
+        cfg.dark_mode = true; gfx_set_invert(true);
+        player_next(); now_ms += 2000; poll();                   /* redrawn dark */
+        shot("np_dark_mode_art");
+        cfg.dark_mode = false; gfx_set_invert(false);
+        player_next(); now_ms += 2000; poll();
+        BACK(); now_ms += 2000; poll();
+    }
+    /* 3.1.0: dark mode leaves the album art as it is (both drives)        */
+    {
+        make_art(7);
+        static uint8_t a[5000], b[5000], ga[36 * 144], gb[36 * 144];
+        gfx_set_invert(false); gfx_clear(GFX_WHITE);
+        gfx_blit_gray_dither(32, 32, ART_SIZE, ART_SIZE, p_art); memcpy(a, fb, 5000);
+        gfx_gray_view(ga, 28, 28, 144, 144, 32, 32, ART_SIZE, p_art);
+        gfx_set_invert(true); gfx_clear(GFX_WHITE);
+        gfx_blit_gray_dither(32, 32, ART_SIZE, ART_SIZE, p_art); memcpy(b, fb, 5000);
+        gfx_gray_view(gb, 28, 28, 144, 144, 32, 32, ART_SIZE, p_art);
+        int diff_art = 0, diff_bg = 0;
+        for (int y = 0; y < 200; y++) for (int x = 0; x < 200; x++) {
+            int o = y * 25 + x / 8, m = 0x80 >> (x & 7);
+            bool in = x >= 32 && x < 32 + ART_SIZE && y >= 32 && y < 32 + ART_SIZE;
+            if ((a[o] & m) != (b[o] & m)) { if (in) diff_art++; else diff_bg++; }
+        }
+        CHECK(diff_art == 0, "dark mode changed %d art pixels (1-bit drive)", diff_art);
+        CHECK(diff_bg > 10000, "dark mode no longer inverts the screen around the art");
+        int gdiff = 0;
+        for (int y = 4; y < 4 + ART_SIZE; y++) for (int x = 4; x < 4 + ART_SIZE; x++) {
+            int sh = (x & 3) * 2, o = y * 36 + x / 4;
+            if (((ga[o] >> sh) & 3) != ((gb[o] >> sh) & 3)) gdiff++;
+        }
+        CHECK(gdiff == 0, "dark mode changed %d art pixels (grayscale drive)", gdiff);
+        gfx_set_invert(cfg.dark_mode);
+    }
+    /* 3.1.0: an episode: skip = +30 s, back = -10 s, never another episode */
+    {
+        player_play(POD_LIST_SPEC, 1, false); now_ms += 2000; poll();
+        key(BTN_SW1, BTN_EV_LONG); now_ms += 2000; poll();
+        unsigned sk = n_skip, tr = p_track;
+        key(BTN_SW2, BTN_EV_SHORT); key(BTN_SW2, BTN_EV_SHORT); key(BTN_SW3, BTN_EV_SHORT);
+        CHECK(n_seek_rel == 3 && seek_rel_sum == 50000, "podcast keys: %u jumps, sum %d", n_seek_rel, (int)seek_rel_sum);
+        CHECK(n_skip == sk && p_track == tr, "podcast keys must not change episode");
+        shot("np_podcast");
+        BACK(); now_ms += 2000; poll();
     }
 
     printf("%d screens, %u full + %u partial refreshes\n", shot_n, n_full, n_partial);

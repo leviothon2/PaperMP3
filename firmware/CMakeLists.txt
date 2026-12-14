@@ -4,14 +4,14 @@
 #   cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
 #         -DCMAKE_BUILD_TYPE=Release
 #   cmake --build build
-# Output: build/eink_mp3.elf / .bin / .hex
+# Output: build/paper_mp3.elf / .bin / .hex
 #
 # Third-party sources are fetched into third_party/ by
 # third_party/fetch.sh (pinned versions) - run it once before configuring.
 
 cmake_minimum_required(VERSION 3.22)
-project(eink_mp3 C ASM)
-set(FW_VERSION "3.0.0")
+project(paper_mp3 C ASM)
+set(FW_VERSION "3.1.0")
 set(FW_CHANNEL "beta")
 
 set(CMAKE_C_STANDARD 11)
@@ -170,6 +170,7 @@ endif()
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     FW_VERSION="${FW_VERSION}"
+    PRODUCT_NAME="PaperMP3"
     FW_CHANNEL="${FW_CHANNEL}"
     STM32U575xx
     USE_HAL_DRIVER

@@ -1,4 +1,6 @@
-# E-ink MP3 Player Firmware
+# PaperMP3 Firmware
+
+**3.1.0 (beta):** the player is now called **PaperMP3** (boot screen, menus, USB name). Long podcasts no longer hang the player, podcasts play at 160 MHz with 1.05x and 1.15x added, the skip keys jump +30 s / −10 s inside an episode, album art keeps its tones in dark mode, and songs of one album change without the clean refresh. See `CHANGELOG.md`.
 
 STM32U575RGT6 · CS43131 DAC/HP-amp · nPM1300 PMIC · SSD1681 1.54" 200×200 e-ink · microSD (SDMMC1 via TXS02612) · USB-C.
 
@@ -58,17 +60,17 @@ cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DCMAKE
 cmake --build build
 ```
 
-Produces `build/eink_mp3.elf/.bin/.hex`. Current image (3.0.0): **≈ 488–496 KB of the 504 KB a bank may hold** (the lower figure with xPack GCC 13.2.1, the higher with the 2.9.5 toolchain's larger C library; the last 8 KB page keeps the settings), **RAM 98.8 %** including the 200 KB heap and 48 KB stack — 9 KB is unassigned above the stack.
+Produces `build/paper_mp3.elf/.bin/.hex` (3.1.0: the project was `eink_mp3`). Current image (3.1.0): **495.3 KB of the 504 KB a bank may hold** with xPack GCC 13.2.1 (the release builds; the last 8 KB page keeps the settings), **RAM 98.5 %** including the 200 KB heap and 48 KB stack. About shows the peak stack use since boot.
 
-**Update file with the font pack (3.0.0):** `python3 tools/gen_fontpack.py --latin DejaVuSansCondensed.ttf --latin-bold DejaVuSansCondensed-Bold.ttf --cjk NotoSansCJK-Regular.ttc --cjk-bold NotoSansCJK-Bold.ttc -o fontpack.bin`, then `python3 tools/bundle_update.py build/eink_mp3.bin fontpack.bin eink_mp3_vX.Y.Z_bundle.bin`. Ship both the plain `.bin` and the bundle; players on 2.9.x install the plain one first.
+**Update file with the font pack (3.0.0):** `python3 tools/gen_fontpack.py --latin DejaVuSansCondensed.ttf --latin-bold DejaVuSansCondensed-Bold.ttf --cjk NotoSansCJK-Regular.ttc --cjk-bold NotoSansCJK-Bold.ttc -o fontpack.bin`, then `python3 tools/bundle_update.py build/paper_mp3.bin fontpack.bin paper_mp3_vX.Y.Z_bundle.bin`. Ship both the plain `.bin` and the bundle; players on 2.9.x install the plain one first.
 
-Checks that need no board: `tools/host_test/run.sh` (panel driver against a fake SSD1681, time stretcher, card code on a RAM disk), `tools/ui_sim/run.sh` (every screen through the real `ui.c`, written to PNG) and `python3 tools/check_safety.py`. The decode paths (Opus, Helix AAC, decoder glue, resampler, pipeline) are built `-O2`; everything else `-Os`.
+Checks that need no board: `tools/host_test/run.sh` (panel driver against a fake SSD1681, time stretcher, card code on a RAM disk), `tools/host_test/run_mp3seek.sh` (3.1.0: MP3 length and seeks on ffmpeg-made files, `LONG=1` adds a 3-hour one), `tools/ui_sim/run.sh` (every screen through the real `ui.c`, written to PNG) and `python3 tools/check_safety.py`. The decode paths (Opus, Helix AAC, decoder glue, resampler, pipeline) are built `-O2`; everything else `-Os`.
 
 ## Flash
 
-SWD (recommended during bring-up): `st-flash write build/eink_mp3.bin 0x08000000` or STM32CubeProgrammer, via the PA13/PA14 header. V2 brings **SWO out on PB3** (header pin), so ITM trace works; PA15/PB4 (JTDI/NJTRST) are unconnected and parked. Note: the debugger loses the core while it is in Stop 2 — set "Debug in low-power modes" in your probe software (or `HAL_DBGMCU_EnableDBGStopMode()`) when debugging sleep.
+SWD (recommended during bring-up): `st-flash write build/paper_mp3.bin 0x08000000` or STM32CubeProgrammer, via the PA13/PA14 header. V2 brings **SWO out on PB3** (header pin), so ITM trace works; PA15/PB4 (JTDI/NJTRST) are unconnected and parked. Note: the debugger loses the core while it is in Stop 2 — set "Debug in low-power modes" in your probe software (or `HAL_DBGMCU_EnableDBGStopMode()`) when debugging sleep.
 
-**SD card (field, 2.6.0+):** copy `eink_mp3_vX.Y.Z_….bin` into `/Firmware/` on the card, then **Settings → Firmware → Install X.Y.Z**. The new image is written to the other 512 KB flash bank, verified, and started; the old one stays as **Previous** and comes back automatically if the new one restarts three times within its first 20 s. See `BRINGUP.md` §5. The old USB-DFU entry is gone (on this board it only restarted the player). The first install of 2.6.0 must go over SWD.
+**SD card (field, 2.6.0+):** copy `paper_mp3_vX.Y.Z_….bin` (3.0 and older: `eink_mp3_…`) into `/Firmware/` on the card, then **Settings → Firmware → Install X.Y.Z**. The new image is written to the other 512 KB flash bank, verified, and started; the old one stays as **Previous** and comes back automatically if the new one restarts three times within its first 20 s. See `BRINGUP.md` §5. The old USB-DFU entry is gone (on this board it only restarted the player). The first install of 2.6.0 must go over SWD.
 
 ## SD card layout
 
@@ -79,13 +81,16 @@ SWD (recommended during bring-up): `st-flash write build/eink_mp3.bin 0x08000000
 /Podcasts/...         podcast episodes (2.7.0; sub-folders allowed). Listed
                       under Podcasts, never mixed into the music lists
 /settings.txt         human-editable settings + resume state (auto-created)
-/crashlog.txt         one line per unexpected restart (fault/brownout/watchdog)
+/crashlog.txt         one line per unexpected restart (fault/brownout/watchdog,
+                      3.1.0: a hang of 30 s restarts by itself and is logged)
 /Firmware/*.bin       firmware images offered under Settings > Firmware
 /.eplayer/            hidden (2.9.0). Music-library index (rebuilt automatically,
                       safe to delete); art/ = album covers, 130x130 gray, one
                       file per album (made by the library's art pass);
-                      podcasts.idx (episode list) and podcasts.dat (positions -
-                      deleting it marks every episode as new)
+                      podcasts.idx (episode list); pod/ = one record per
+                      episode (3.1.0: position, length, finished, path + size,
+                      MP3 seek map - deleting it marks every episode as new;
+                      2.x's podcasts.dat is converted once)
 ```
 
 Playlist files must end in `.m3u`, `.m3u8` or `.txt`; hidden files (macOS `._name.m3u`, `desktop.ini`) are ignored. The "Play all" index (`/.playall.idx`) is rebuilt on the first Play all after every mount (power-up, card insert, end of a USB-storage session), so music copied with a card reader appears without deleting it by hand.
@@ -152,9 +157,9 @@ Full rationale (including the LVGL / 1-bpp / grayscale trade-offs) lives in `../
 
 **Now-playing layout (200×200 is square — vertical space is precious).** The **artist** sits in the status bar; the right edge is an icon cluster: pause `||`, shuffle (crossed arrows), charging bolt, battery. No track counter — dropped as noise. Album art (**130×130** since 2.9.0; 120×120 before) is centred under the status bar. 2.6.5: one 3-px gap is used throughout. The progress bar (12 px tall) sits at the bottom of the panel with that gap below it, and runs from the left edge to the **track length** on the right. There is no elapsed-time counter: it changed on every redraw and ghosted. The **song title** sits the same gap above the bar and wraps onto a second line at small text size (which then meets the art at the same gap); medium and large text use one line. While the volume keys are in use, a **volume indicator** (speaker + level bar) replaces the status-bar title, and it disappears 3 s after the last key press. Menus show no transport strip; the status bar is identical everywhere. The battery icon keeps its 22×10 iPod-style footprint with a continuous 18-px fill; with **Settings → Battery %** on (fuel gauge, 2.6.0) the percentage is printed beside it; when charging, a lightning bolt appears beside the shell — beside, not inside, so it's visible over a full black fill — and is included in the icon's partial-refresh window. Screen renders live in `../renders/`; battery-life estimates in `../battery_life.txt`.
 
-**Menus (2.7.0).** Main menu: Last played, Playlists, Shuffle all, Music, Albums, Artists, Podcasts (when `/Podcasts` has episodes), Device settings. Lists wrap around at both ends (a held key stops there). **Highlight** picks the cursor: Invert, Bold (selected row bold and one size larger), Arrow, Bar or Frame. Device settings is one list with section headings (Display, Playback, Sleep timer, Controls, Power & USB, System). On Now Playing, both skip keys held ~0.35 s (or a long press of play — **Quick menu**) open the **quick menu** while the music plays: podcast speed, sleep timer (a moon and the minutes you set appear in the status bar; it does not count down), remove from playlist (confirmed with a long press of play), loop song, and the queue ("Up next" — choosing a song jumps to it). **Headphone detect**: with the jack empty a song loads but will not play.
+**Menus (2.7.0).** Main menu: Last played, Playlists, Shuffle all, Music, Albums, Artists, Podcasts (when `/Podcasts` has episodes), Device settings. Lists wrap around at both ends (a held key stops there). **Highlight** picks the cursor: Invert, Bold (selected row bold and one size larger), Arrow, Bar or Frame. Device settings is one list with section headings (Display, Playback, Sleep timer, Controls, Power & USB, System). On Now Playing, both skip keys held ~0.35 s (or a long press of play — **Quick menu**) open the **quick menu** while the music plays: podcast speed, sleep timer (a moon and the minutes you set appear in the status bar; it does not count down), remove from playlist (confirmed with a long press of play), loop song, and the queue ("Up next" — choosing a song jumps to it; 3.1.0: not for podcasts). **Headphone detect**: with the jack empty a song loads but will not play.
 
-**Buttons.** EXTI is used only to wake; a 1 kHz SysTick integrator does 20 ms debounce, then short/long(700 ms)/double(300 ms, SW1 only)/repeat semantics: SW1 play-pause/select, long = resume last context, double = back (on the main menu: forward to Now Playing); SW2/SW3 next/prev + menu scroll with auto-repeat, SW1 double / SW3 long = back one level everywhere; SW4/SW5 volume (gain on the EQ screen). SW4+SW5 held 5 s = save settings and reboot (2.6.0: with SW1 also held it is the same plain reboot — USB DFU never worked on this board). While two or more keys are held nothing else happens (the recovery chords no longer start playback or change the volume), and the reboot chord only arms after vol− and vol+ have each been released once since power-up, so a stuck key can't cause a reset loop.
+**Buttons.** EXTI is used only to wake; a 1 kHz SysTick integrator does 20 ms debounce, then short/long(700 ms)/double(300 ms, SW1 only)/repeat semantics: SW1 play-pause/select, long = resume last context, double = back (on the main menu: forward to Now Playing); SW2/SW3 next/prev (3.1.0: in a podcast episode +30 s / −10 s instead) + menu scroll with auto-repeat, SW1 double / SW3 long = back one level everywhere; SW4/SW5 volume (gain on the EQ screen). SW4+SW5 held 5 s = save settings and reboot (2.6.0: with SW1 also held it is the same plain reboot — USB DFU never worked on this board). While two or more keys are held nothing else happens (the recovery chords no longer start playback or change the volume), and the reboot chord only arms after vol− and vol+ have each been released once since power-up, so a stuck key can't cause a reset loop.
 
 **USB.** VBUS presence comes from the nPM1300 (it also reads the USB-C CC current advertisement and the firmware sets its input-current limit from it — UCPD unused). VDDUSB is on the switched 3.3 V rail. When USB power appears (any source: computer, charger, power bank) the e-ink asks: storage / charge-only (or a fixed choice in Settings). With the cable already in at power-up the question is the first screen. MSC hands the host the *raw* card — FatFs is unmounted and playback stopped first, deliberately, to avoid dual-writer corruption. While storage is active a "USB storage" screen replaces the menus, so nothing local can touch the card. If no computer enumerates the player within 6 s (a charger), it falls back to charge-only; ejecting the drive on the computer also hands the card back to the player. **2.9.5: the USB DAC (UAC2) is removed** — it never played without dropouts on this board (CHANGELOG 2.9.5 has the measurements and the ways it could come back).
 
