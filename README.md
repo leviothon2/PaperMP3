@@ -60,7 +60,7 @@ After that, firmware updates go through the SD card.
 |---|---|
 | V1 | Scrapped after power problems |
 | **V2** | **Built and tested. This is the one to make** |
-| V2.5 | Unfinished, a cheaper version of V3 |
+| V2.5 | Unfinished, a refined V2/cheaper V3 |
 | V3 | Designed but not built. Needs via-in-pad and factory assembly |
 
 [Schematics](Documentation/Hardware/Schematics/README.md) · [Gerber files](Documentation/Hardware/Gerber_files/README.md) · [Interactive board viewer](https://leviothon2.github.io/PaperMP3/)
