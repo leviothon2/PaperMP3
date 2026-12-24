@@ -1,0 +1,25 @@
+# Build output
+/firmware/build/
+/firmware/release/
+/firmware/tools/ui_sim/out/
+/firmware/tools/ui_sim/ui_sim
+/firmware/tools/host_test/ff_host/
+/firmware/tools/host_test/host_test_*
+*.elf
+*.map
+*.o
+
+# Libraries downloaded by firmware/third_party/fetch.sh
+/firmware/third_party/*
+!/firmware/third_party/fetch.sh
+!/firmware/third_party/patches/
+
+# Editor, Python and system files
+.vscode/
+__pycache__/
+*.pyc
+.~lock.*
+~$*
+Thumbs.db
+desktop.ini
+.DS_Store
