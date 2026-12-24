@@ -12,6 +12,8 @@ folder is ignored by git and exists only on the maintainer's PC.
 - [ ] Set `FW_VERSION` and `FW_CHANNEL` in `firmware/CMakeLists.txt`.
 - [ ] Add the version to `firmware/CHANGELOG.md`, including what was tested on the board.
 - [ ] Update `README.md`, `firmware/README.md` and the file names in `firmware/BUILDING.md`.
+- [ ] If screens changed, run `firmware/tools/ui_sim/run.sh` and update the
+      pictures in `Documentation/Firmware/Renders/`.
 - [ ] Build it, run `firmware/tools/host_test/run.sh` and test it on the board.
 - [ ] Put the `.bin`, `.hex` and `_bundle.bin` in `firmware/release/`.
 
@@ -53,3 +55,4 @@ local `archive/all-versions` branch.
 
 - [ ] The new release is on the Releases page with all of its files.
 - [ ] The README on the front page looks right.
+- [ ] The firmware build on the Actions page passed.

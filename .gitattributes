@@ -7,3 +7,5 @@
 *.zip binary
 *.pdf binary
 *.png binary
+*.jpg binary
+*.xlsx binary

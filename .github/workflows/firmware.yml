@@ -1,0 +1,51 @@
+name: Firmware build
+
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  pull_request:
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-arm-none-eabi libnewlib-arm-none-eabi cmake ninja-build python3-pil
+      - uses: actions/cache@v6
+        with:
+          path: |
+            firmware/third_party/*
+            !firmware/third_party/fetch.sh
+            !firmware/third_party/patches
+          key: third-party-${{ hashFiles('firmware/third_party/fetch.sh', 'firmware/third_party/patches/**') }}
+      - name: Download libraries
+        run: bash third_party/fetch.sh
+      - name: Build
+        run: |
+          cmake -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+      - name: Test on the PC
+        run: |
+          python3 tools/check_safety.py
+          bash tools/host_test/run.sh
+          bash tools/ui_sim/run.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: paper_mp3-development-build
+          path: |
+            firmware/build/paper_mp3.bin
+            firmware/build/paper_mp3.hex
+          if-no-files-found: error
