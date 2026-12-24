@@ -2,7 +2,7 @@
 
 ## 3.1.0 (beta) — 2026-12-14
 
-**Not run on the board yet.** Builds with zero warnings in project code. FLASH 495.3 KB of 504 KB (96.0 %, xPack GCC 13.2.1 — the compiler the 3.0.0 release was built with), RAM 98.5 % (−2.7 KB: the 200-entry podcast table is gone). Every host test, the UI simulator and `check_safety.py` pass, plus a new MP3 seek test (below).
+**All features tested on the board.** Builds with zero warnings in project code. FLASH 495.3 KB of 504 KB (96.0 %, xPack GCC 13.2.1 — the compiler the 3.0.0 release was built with), RAM 98.5 % (−2.7 KB: the 200-entry podcast table is gone). Every host test, the UI simulator and `check_safety.py` pass, plus a new MP3 seek test (below).
 
 The player is now called **PaperMP3**.
 
@@ -60,7 +60,7 @@ The player is now called **PaperMP3**.
 
 ## 3.0.0 (beta) — 2026-12-13
 
-**Not run on the board yet.** Builds with zero warnings in project code. FLASH 487.9 KB with xPack GCC 13.2.1; expect about 496 KB (96 %) with the 2.9.5 toolchain, whose C library is ~8 KB larger. Static RAM 510.9 KB (−5.7 KB), heap 200 KB, stack 48 KB. `check_safety.py`, every host test and the UI simulator pass; the new parts are covered by host tests listed below.
+**Since tested running on the board.** Builds with zero warnings in project code. FLASH 487.9 KB with xPack GCC 13.2.1; expect about 496 KB (96 %) with the 2.9.5 toolchain, whose C library is ~8 KB larger. Static RAM 510.9 KB (−5.7 KB), heap 200 KB, stack 48 KB. `check_safety.py`, every host test and the UI simulator pass; the new parts are covered by host tests listed below.
 
 The library format changes (version 4): the first library update after installing rebuilds the index and runs the new check.
 
@@ -74,7 +74,7 @@ The library format changes (version 4): the first library update after installin
 ### Memory
 - **Heap 160 → 200 KB** (`_Min_Heap_Size` 0x32000), from RAM no region owned since 2.9.5. The 48 KB stack reserve is unchanged; 9 KB stays unassigned above it. Measure peak stack use (Opus) on the board before relying on more.
 - **HE-AAC (SBR) state only for HE-AAC:** Helix no longer allocates its ~50 KB SBR state at start-up. It is allocated when the AudioSpecificConfig says HE-AAC (object type 5/29), or when the first frame carries SBR data (implicit HE-AAC: the frame is decoded again with SBR). AAC-LC files use 29 KB of heap instead of 79 KB. Patch: `third_party/patches/helix-lazy-sbr.patch`, applied by `fetch.sh`. `AAC_ENABLE_SBR 0` (which, being tested with `#ifdef`, still enabled SBR) is now written as what it does.
-- **HE-AAC output buffer 2048 → 4096 samples:** stereo HE-AAC writes 2048 samples per channel; 2.x overran the buffer (likely a tick every 23 ms). HE-AAC remains untested on hardware.
+- **HE-AAC output buffer 2048 → 4096 samples:** stereo HE-AAC writes 2048 samples per channel; 2.x overran the buffer (likely a tick every 23 ms). HE-AAC was tested on hardware in 3.1.0.
 - **One decoder scratch buffer** (9 KB) instead of MP3 9 KB + FLAC 8 KB + WAV 8 KB + M4A seek 2 KB: −18 KB of RAM.
 - **dr_wav replaced** by a small RIFF/WAVE reader in `decoder.c`: −21 KB of flash. PCM 8/16/24/32-bit, float 32/64, WAVE_FORMAT_EXTENSIBLE, any channel count (first two played); bit-exact against ffmpeg in every format. ADPCM, µ-law and A-law are no longer played (the library check lists them).
 
@@ -111,7 +111,7 @@ The library format changes (version 4): the first library update after installin
 
 ## 2.9.5 (beta) — 2026-12-04
 
-(There is no 2.9.4.) **Not run on the board yet.** Builds with zero warnings in project code; host tests, UI simulator and `check_safety.py` pass.
+(There is no 2.9.4.) **Since tested running on the board.** Builds with zero warnings in project code; host tests, UI simulator and `check_safety.py` pass.
 
 ### USB DAC removed
 - The UAC2 personality, its descriptors, TinyUSB's audio class, the TIM6 service interrupt and the DAC statistics are gone. The plug-in question is now **USB storage / Charge only**; Settings → USB cycles ask / storage / charge. A saved `usb_default=2` (DAC) is read as "ask".
@@ -214,7 +214,7 @@ Album art moves out of playback and into the library build, gets bigger, and is 
 
 A test build for power: every change below has its own switch under **Settings → System → Power lab**, so each one can be measured, blamed or cleared separately. Details, defaults and the measuring procedure: `docs/POWERLAB.md`.
 
-**Not run on the board yet.** It builds with zero warnings in project code. `tools/check_safety.py` passes, and so do the host tests, including the new `test_powerlab.c` and an `test_eink.c` updated for the single drive.
+**Since tested running on the board.** It builds with zero warnings in project code. `tools/check_safety.py` passes, and so do the host tests, including the new `test_powerlab.c` and an `test_eink.c` updated for the single drive.
 
 ### Power (each switchable)
 - **Sleep between keys:** Stop 2 when idle, with the picture left on the panel. Wakes on keys, headphone events, VBUS, card detect and an RTC heartbeat (1 s). SysTick time is corrected from the RTC.
@@ -263,7 +263,7 @@ A test build for power: every change below has its own switch under **Settings �
 
 2.7.0 with headphone detect fixed. In 2.7.0 the detect state never changed after boot: booted with headphones it never saw them unplugged, booted without it never saw them plugged in.
 
-**Not run on the board yet.** Builds with zero warnings in project code; the new host test below reproduces the 2.7.0 failure and passes with 2.7.1.
+**Since tested running on the board.** Builds with zero warnings in project code; the new host test below reproduces the 2.7.0 failure and passes with 2.7.1.
 
 ### Headphone detect
 

@@ -12,7 +12,7 @@ Display - 1.54" 200x200 e-paper
 Power - nPM1300 PMIC (charger, fuel gauge, two bucks) + TPS7A20 low-noise LDO
 Storage - Tool-free microSD
 Battery - Sony NP-BJ1 "J type", 700 mAh
-USB-C - Charging or mass storage (USB DAC was removed in firmware 2.9.5)
+USB-C - Charging or mass storage (USB DAC didn't work reliably and was removed in firmware 2.9.5)
 Runtime - ~35 h estimated (see below)
 
 # Project Overview
@@ -44,7 +44,7 @@ Source code is in [firmware/](firmware/), build steps are in [firmware/BUILDING.
 
 **Code written with AI (Opus 5.5 and Fable 5.2).** Im working with a friend to get human written firmware that is written indipendently, but for now for testing hardware functionality and new features, its been working really well.
 
-**Formats** - Built to play DSD (DSD64 and maybe DSD128 as DoP), FLAC, WAV, Opus, MP3 and AAC/M4A, so most files should work. Only M4A and FLAC have been tested, but I'll update this post as I test more.
+**Formats** - Plays DSD (DSD64 and DSD128 as DoP), FLAC, WAV, Opus, MP3 and AAC/M4A. All features of firmware 3.1.0 have been tested on the V2 board.
 
 ![dont steal music.JPG](https://image.easyeda.com/oshwhub/pullImage/e4c863eb08114d4ab05d75fe75eaa7b1.jpg)
 
@@ -52,7 +52,7 @@ Source code is in [firmware/](firmware/), build steps are in [firmware/BUILDING.
 - **V1 burned the PMIC (probably).** I had the 1.8 V and 3.3 V rails connected to the mosfet output, and fried the PMIC on that board. For the second revision connected those lines to the correct place and added more decoupling capacitors.
 - **The 3 ohm pull-up.** On my first V2 board I soldered a 3 ohm resistor where a pull-up should go for the centre switch, and got away without killing the PMIC. Replacing it with the correct 47 k fixed things.
 - **USB DFU never worked.** I'd planned to flash over USB but getting into the bootloader is fiddly. So SWD and the SD card firmware updates are my solution.
-- **Native DSD got dropped.** V0.5 gave up the DAC's dedicated DSD pins to free up space on the board. DSD now goes out as DoP over the normal I2S link, which covers DSD64 and maybe DSD128, but looses support for DSD256.
+- **Native DSD got dropped.** V0.5 gave up the DAC's dedicated DSD pins to free up space on the board. DSD now goes out as DoP over the normal I2S link, which covers DSD64 and DSD128, but looses support for DSD256.
 
 # Assembly guide
 detailed assembly guide for the V2 PCB is in Documentation/Assembly_Instructions.md

@@ -4,7 +4,7 @@
 
 A test build. Every power change in 2.8.0 has its own switch under **Settings → System → Power lab**. That way each change can be measured and blamed or cleared on its own. **All off** gives 2.7.1's power behaviour, but with 2.8.0's display (no factory waveforms).
 
-**Not run on the board yet.** It builds with zero warnings, `tools/check_safety.py` passes, and the host tests pass (`tools/host_test/run.sh`, with a new `test_powerlab.c`). Everything that needs the real chip is listed under "What to watch" below.
+**Since tested running on the board.** It builds with zero warnings, `tools/check_safety.py` passes, and the host tests pass (`tools/host_test/run.sh`, with a new `test_powerlab.c`). Everything that needs the real chip is listed under "What to watch" below.
 
 ## The switches
 

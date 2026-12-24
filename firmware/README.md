@@ -4,11 +4,11 @@
 
 STM32U575RGT6 · CS43131 DAC/HP-amp · nPM1300 PMIC · SSD1681 1.54" 200×200 e-ink · microSD (SDMMC1 via TXS02612) · USB-C.
 
-**Firmware 2.7.1 (beta)** — 2.7.0 with headphone detect fixed (internal pull-up on the codec INT line, which V2 lacks; no lost plug/unplug events; see `CHANGELOG.md`). 2.7.0: the panel is now driven by a fork of InkBoy's display driver (github.com/kuslota/InkBoy), carried over from the display-test firmware together with its hardened SD-card driver, settings kept in internal flash and adjustable key timing. Menus and song changes no longer flash; a clean refresh runs every so often. New on top: a headphone gate (no playback with the jack empty), a quick menu on Now Playing (sleep timer, remove from playlist, loop song, podcast speed, the queue), podcasts from `/Podcasts` with a position per episode, a new main-menu order, **Device settings** with sections, lists that wrap around and five cursor styles. **2.7.0 has not run on the board yet**; it builds cleanly and its PC-side tests pass. 2.6.7 (rail stays on during sleep) is the base. **Hardware revision: "Schematic1 V2" (MP3 mainboard V2).** See `CHANGELOG.md` for everything that changed, and `docs/DISPLAY.md` for the display driver.
+**Hardware revision: "Schematic1 V2" (MP3 mainboard V2).** See `CHANGELOG.md` for the history of every version, and `docs/DISPLAY.md` for the display driver, a fork of [InkBoy](https://github.com/kuslota/InkBoy).
 
 Formats: MP3, FLAC, WAV (PCM / float), M4A/AAC (LC + HE-AAC; any length since 3.0.0), Opus, DSD (DSF/DFF) as DoP — DSD64 and DSD128; DSD256 files are skipped (V2 has no native DSD wiring, see below). 3.0.0: files that can't play are found by the library check and listed, not skipped in silence.
 
-**Tested on hardware (2.5.0): MP3 and AAC (M4A) only.** FLAC, WAV, Opus and DSD/DoP are built in and decode in the same pipeline, but haven't been played on the board yet — treat them as untested. USB modes: mass storage (raw card) or charge only, chosen on-screen at plug-in (2.9.5: the USB DAC is removed). No RTOS — interrupt-driven superloop with a Stop 2 deep-sleep state.
+**Tested on hardware:** all features of 3.1.0 have been tested on the V2 board. USB modes: mass storage (raw card) or charge only, chosen on-screen at plug-in (the USB DAC mode did not work reliably and was removed in 2.9.5). No RTOS — interrupt-driven superloop with a Stop 2 deep-sleep state.
 
 ## Layout
 
