@@ -129,7 +129,7 @@ On wake the panel is re-initialised and — because it is known to be blank whit
 
 **No battery fitted (USB power only):** the battery icon shows a **cross** instead of the fill and no charging bolt. Detection uses the nPM1300's own `BATTERYDETECTED` flag plus a sanity check of the battery-pin voltage from the nPM1300's internal ADC (2.5–4.5 V). The STM32's ADC can't do this job: its VBAT pin is on the 1.8 V rail, not the cell.
 
-The cell is a **Sony NP-BJ1** ("J" type, 3.6 V, 700 mAh / 2.5 Wh, 4.2 V termination). Default charge current is **350 mA (0.5C)**. **Settings → Charge rate** cycles 100 / 200 / 350 / 500 / 650 / 800 mA (`charge_ma` in `settings.txt`, any value 32–800 accepted there) for use with a different, larger cell — don't raise it for the NP-BJ1. The USB input-current limit follows the charge rate (charge current + 150 mA for the system, at least 500 mA); it only goes above 500 mA if the charge rate needs it *and* the USB-C source advertises 1.5 A/3 A — with the NP-BJ1 default it is 500 mA on every source.
+The cell is a **Sony NP-BJ1** ("J" type, 3.6 V, 700 mAh / 2.5 Wh, 4.2 V termination). The **Nikon EN-EL19** is also compatible. Default charge current is **350 mA (0.5C)**. **Settings → Charge rate** cycles 100 / 200 / 350 / 500 / 650 / 800 mA (`charge_ma` in `settings.txt`, any value 32–800 accepted there) for use with a different, larger cell — don't raise it for the NP-BJ1. The USB input-current limit follows the charge rate (charge current + 150 mA for the system, at least 500 mA); it only goes above 500 mA if the charge rate needs it *and* the USB-C source advertises 1.5 A/3 A — with the NP-BJ1 default it is 500 mA on every source.
 
 ## Design decisions
 

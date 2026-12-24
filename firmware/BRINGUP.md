@@ -13,7 +13,7 @@ The firmware in this folder is also silent on USB until the e-ink prompt is answ
 
 ## 1. Most likely cause: BOOT0 was never sampled
 
-BOOT0 (PH3) is read **only at reset**. With the NP-BJ1 connected, the nPM1300 keeps BUCK1 (1.8 V) running. Plugging in USB doesn't reset the MCU, so holding BOOT0 while plugging in does nothing. There's no reset button; NRST only goes to the debug header.
+BOOT0 (PH3) is read **only at reset**. With the battery (NP-BJ1 or EN-EL19) connected, the nPM1300 keeps BUCK1 (1.8 V) running. Plugging in USB doesn't reset the MCU, so holding BOOT0 while plugging in does nothing. There's no reset button; NRST only goes to the debug header.
 
 Do this:
 

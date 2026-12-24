@@ -15,7 +15,7 @@ A pocket e-ink music player with a hi-fi DAC, a swappable camera battery and an 
 | Formats | MP3, AAC/M4A, FLAC, WAV, Opus, DSD64 and DSD128 (as DoP) |
 | Display | 1.54" e-paper, 200 × 200 |
 | Power | nPM1300 PMIC (charger, fuel gauge, two bucks) and TPS7A20 low-noise LDO |
-| Battery | Sony NP-BJ1, 700 mAh, swapped without tools |
+| Battery | Sony NP-BJ1 (700 mAh) or Nikon EN-EL19, swapped without tools |
 | Storage | microSD, swapped without tools |
 | USB-C | Charging and USB storage |
 | Cost | About £50 in parts, if you already have a 3D printer |
@@ -71,7 +71,7 @@ After that, firmware updates go through the SD card.
 
 *Macro shots make my soldering look terrible.*
 
-**Power.** The nPM1300 handles charging, the fuel gauge and USB power. A separate low-noise LDO (TPS7A2018) feeds the analogue side of the CS43131. The back cover is held on by magnets, and the battery and microSD card are behind it.
+**Power.** The nPM1300 handles charging, the fuel gauge and USB power. A separate low-noise LDO (TPS7A2018) feeds the analogue side of the CS43131. The back cover is held on by magnets, and the battery and microSD card are behind it. It runs on a Sony NP-BJ1 and is also compatible with the Nikon EN-EL19.
 
 <img src="Documentation/Images/battery.jpg" alt="Sony NP-BJ1 battery" width="480">
 

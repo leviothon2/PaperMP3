@@ -2,7 +2,11 @@
 
 Download the spreadsheet: [PaperMP3_V2_BOM.xlsx](PaperMP3_V2_BOM.xlsx). LCSC numbers can be searched on [lcsc.com](https://www.lcsc.com). Case hardware (screws, magnets, inserts) is listed in the [assembly guide](../../Assembly_Instructions.md).
 
+You also need a battery, either a Sony NP-BJ1 or a Nikon EN-EL19, and an iPhone 4 volume rocker.
+
 > **Check two rows before ordering.** The part numbers for `THERM` and `NC` do not match their values: `THERM` is 10 kΩ but its part number is a 47 kΩ resistor, and `NC` is 100 pF but its part number is a 100 nF capacitor. Go by the value.
+
+## Mainboard
 
 | Qty | Part | Used for | Manufacturer | Part number | Supplier |
 |---|---|---|---|---|---|
@@ -37,8 +41,13 @@ Download the spreadsheet: [PaperMP3_V2_BOM.xlsx](PaperMP3_V2_BOM.xlsx). LCSC num
 | 1 | TYPEC-701-ARP16X7 | USB | XUNPU | TYPEC-701-ARP16X7 | LCSC [C7421431](https://www.lcsc.com/search?q=C7421431) |
 | 2 | TSC017B04318AL | VOL+, VOL- | BZCN | TSC017B04318AL | LCSC [C53243713](https://www.lcsc.com/search?q=C53243713) |
 | 1 | 22.5792MHz | X1 | YJX | TXM40M0004252HBCEO00T | LCSC |
-| 3 | Pogo pins, 5 mm SMT, 2 mm base, 5 mm engaged height | Battery contacts |  |  | [AliExpress](https://www.aliexpress.com/item/1005008633095807.html) |
-| 1 | [Battery interposer PCB](../Gerber_files/README.md) | Connects the battery contacts |  |  | JLCPCB |
-| 1 | Pogo pins, 2.5 mm pitch | Battery interposer | Xinyangze | YZ182115060F-03025-01 | LCSC [C54930021](https://www.lcsc.com/search?q=C54930021) |
-| 1 | Nikon EN-EL19 or Sony NP-BJ1 | Battery |  |  | eBay |
-| 1 | iPhone 4 volume rocker | Volume buttons |  |  | eBay |
+
+## Battery interposer
+
+A small board that connects the battery contacts to the mainboard. See its [Gerber files](../Gerber_files/README.md) and [schematic](../Schematics/Battery_interposer.pdf).
+
+| Qty | Part | Manufacturer | Part number | Supplier |
+|---|---|---|---|---|
+| 1 | Battery interposer PCB |  |  | JLCPCB |
+| 3 | Pogo pins, 5 mm SMT, 2 mm base, 5 mm engaged height |  |  | [AliExpress](https://www.aliexpress.com/item/1005008633095807.html) |
+| 1 | Pogo pins, 2.5 mm pitch | Xinyangze | YZ182115060F-03025-01 | LCSC [C54930021](https://www.lcsc.com/search?q=C54930021) |
