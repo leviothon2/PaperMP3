@@ -1,0 +1,14 @@
+{
+  "colours": { "shell": "#85888d", "buttons": "#f3f2ee", "subframe": "#e9e7e2", "paper": "#d9d8d0", "board": "#0d0f13", "accent": "#c0392b" },
+  "light": { "room": 0.85, "key": 1.6, "exposure": 1.0 },
+  "explode": { "spread": 1.0 },
+  "shots": {
+    "hero":    { "turn": 28,  "tilt": 10, "distance": 215, "x": 0.23, "y": -0.03 },
+    "play":    { "turn": 6,   "tilt": 3,  "distance": 205, "x": -0.19, "y": -0.03 },
+    "apart":   { "turn": 56,  "tilt": 17, "distance": 445, "x": 0.0,  "y": 0.0 },
+    "sound":   { "turn": 40,  "tilt": 26, "distance": 220, "x": -0.24, "y": -0.03 },
+    "numbers": { "turn": 208, "tilt": 12, "distance": 220, "x": 0.22, "y": -0.03 },
+    "bench":   { "turn": -14, "tilt": 6,  "distance": 215, "x": -0.27, "y": -0.03 }
+  },
+  "text": {}
+}

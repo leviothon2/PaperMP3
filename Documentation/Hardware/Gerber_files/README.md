@@ -1,6 +1,6 @@
 # Gerber files
 
-Open the [interactive board viewer](https://leviothon2.github.io/PaperMP3/) to look at every layer, or see the pictures below.
+Open the [interactive board viewer](https://leviothon2.github.io/PaperMP3/boards/) to look at every layer, or see the pictures below.
 
 | File | Status |
 |---|---|

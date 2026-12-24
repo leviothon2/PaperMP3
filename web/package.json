@@ -1,0 +1,14 @@
+{
+  "name": "papermp3-site",
+  "private": true,
+  "type": "module",
+  "description": "PaperMP3 launch page: the real V2 model running the firmware interface",
+  "scripts": {
+    "emulator": "bash emulator/build.sh",
+    "dev": "node build.mjs --serve",
+    "build": "node build.mjs",
+    "preview": "node build.mjs --preview"
+  },
+  "dependencies": { "@fontsource-variable/archivo": "^5.2.8", "three": "0.188.0" },
+  "devDependencies": { "esbuild": "^0.25.0" }
+}

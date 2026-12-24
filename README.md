@@ -6,7 +6,7 @@ A pocket e-ink music player with a hi-fi DAC, a swappable camera battery and an 
 
 <img src="Documentation/Images/player-in-hand.jpg" alt="PaperMP3 held in one hand with earphones plugged in, showing the main menu" width="720">
 
-[Download firmware](https://github.com/leviothon2/PaperMP3/releases) · [Build guide](Documentation/Assembly_Instructions.md) · [Parts list](Documentation/Hardware/BOM/README.md) · [Board viewer](https://leviothon2.github.io/PaperMP3/) · [All screens](Documentation/Firmware/Renders/README.md) · [OSHWLab](https://oshwlab.com/p19lgod/project_dcujfckz)
+[**Try it in your browser**](https://leviothon2.github.io/PaperMP3/) · [Download firmware](https://github.com/leviothon2/PaperMP3/releases) · [Build guide](Documentation/Assembly_Instructions.md) · [Parts list](Documentation/Hardware/BOM/README.md) · [Board viewer](https://leviothon2.github.io/PaperMP3/boards/) · [All screens](Documentation/Firmware/Renders/README.md) · [OSHWLab](https://oshwlab.com/p19lgod/project_dcujfckz)
 
 | | |
 |---|---|
@@ -63,7 +63,7 @@ After that, firmware updates go through the SD card.
 | V2.5 | Unfinished, a refined V2/cheaper V3 |
 | V3 | Designed but not built. Needs via-in-pad and factory assembly |
 
-[Schematics](Documentation/Hardware/Schematics/README.md) · [Gerber files](Documentation/Hardware/Gerber_files/README.md) · [Interactive board viewer](https://leviothon2.github.io/PaperMP3/)
+[Schematics](Documentation/Hardware/Schematics/README.md) · [Gerber files](Documentation/Hardware/Gerber_files/README.md) · [Interactive board viewer](https://leviothon2.github.io/PaperMP3/boards/)
 
 **Audio.** The STM32U575 feeds the CS43131 over I2S. The only crystal in the system (22.5792 MHz) belongs to the DAC, which sets the audio clock, so no jitter from the processor's PLL reaches the signal. That crystal is hard to source, and I plan to replace it with an oscillator.
 

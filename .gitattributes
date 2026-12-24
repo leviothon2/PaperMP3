@@ -9,3 +9,5 @@
 *.png binary
 *.jpg binary
 *.xlsx binary
+*.glb binary
+*.epro2 binary

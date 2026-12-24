@@ -1,0 +1,56 @@
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'web/**'
+      - 'firmware/app/**'
+      - 'firmware/assets/**'
+      - 'firmware/audio/**'
+      - 'firmware/drivers/**'
+      - 'Documentation/Images/**'
+      - 'Documentation/Hardware/Gerber_files/**'
+      - 'Documentation/Hardware/Gerber_viewer/**'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends emscripten
+      - name: Build the launch page
+        working-directory: web
+        run: |
+          npm ci
+          npm run emulator
+          npm run build
+      - name: Build the board viewer
+        working-directory: Documentation/Hardware/Gerber_viewer
+        run: |
+          npm ci --omit=optional
+          npm run build
+          cp -r site ../../../web/dist/boards
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+      - id: deploy
+        uses: actions/deploy-pages@v5

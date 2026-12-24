@@ -1,0 +1,146 @@
+import './style.css';
+import config from '../site.config.json';
+import { Player, BTN } from './player.js';
+import { Device, PARTS } from './device.js';
+import { tune, saved } from './tune.js';
+import parts from '../../Documentation/Images/parts-laid-out.jpg';
+import shell from '../../Documentation/Images/shell-with-buttons.jpg';
+import half from '../../Documentation/Images/back-with-battery.jpg';
+import hand from '../../Documentation/Images/player-in-hand.jpg';
+
+const $ = (id) => document.getElementById(id), all = (q) => [...document.querySelectorAll(q)], calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const tuning = PREVIEW || location.hash === '#tune', defaults = structuredClone(config); if (tuning) saved(config);
+[['i-parts', parts], ['i-shell', shell], ['i-half', half], ['i-hand', hand]].forEach(([i, s]) => { $(i).src = s; });
+
+const player = new Player(), device = new Device($('stage'), config);
+function look() {
+  const c = config.colours, r = document.documentElement.style; r.setProperty('--paper', c.paper); r.setProperty('--board', c.board); r.setProperty('--accent', c.accent);
+  for (const e of all('[data-t]')) if (config.text[e.dataset.t]) e.textContent = config.text[e.dataset.t];
+  if (device.parts.shell) device.style();
+}
+look();
+
+// ---- log
+const lines = [], t0 = performance.now();
+player.addEventListener('log', (e) => {
+  const s = ((performance.now() - t0) / 1000).toFixed(1) + ' s', li = document.createElement('li'), t = Object.assign(document.createElement('time'), { textContent: s }), end = $('log').scrollTop + 160 > $('log').scrollHeight;
+  li.append(t, e.detail); $('log').append(li); lines.push(`${s}\t${e.detail}`); if ($('log').children.length > 200) $('log').firstChild.remove(); if (end) $('log').scrollTop = 1e6;
+});
+
+// ---- buttons: on the model, on the page and on the keyboard
+const down = new Set();
+function press(b, on) { if (on === down.has(b)) return; on ? down.add(b) : down.delete(b); player.press(b, on); device.show(b, on); all(`[data-btn="${b}"]`).forEach((e) => e.classList.toggle('on', on)); }
+device.onpress = press;
+for (const e of all('[data-btn]')) {
+  const b = +e.dataset.btn; e.addEventListener('pointerdown', (v) => { e.setPointerCapture(v.pointerId); press(b, true); });
+  for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) e.addEventListener(n, () => press(b, false));
+  e.addEventListener('keydown', (v) => { if (v.key === ' ' || v.key === 'Enter') { v.preventDefault(); press(b, true); } }); e.addEventListener('keyup', () => press(b, false)); e.addEventListener('blur', () => press(b, false));
+}
+const KEYS = { Enter: BTN.play, ' ': BTN.play, ArrowDown: BTN.skip, ArrowRight: BTN.skip, ArrowUp: BTN.back, ArrowLeft: BTN.back, '+': BTN.up, '=': BTN.up, '-': BTN.down };
+$('stage').addEventListener('keydown', (e) => { if (e.key in KEYS && !e.ctrlKey && !e.metaKey) { e.preventDefault(); press(KEYS[e.key], true); } });
+$('stage').addEventListener('keyup', (e) => { if (e.key in KEYS) press(KEYS[e.key], false); });
+$('stage').addEventListener('blur', () => [...down].forEach((b) => press(b, false))); addEventListener('blur', () => [...down].forEach((b) => press(b, false)));
+
+// ---- sound
+const talk = () => { $('sound-toggle').setAttribute('aria-pressed', !!player.hearing); $('sound-toggle').textContent = player.hearing ? 'Sound is on' : 'Turn sound on'; };
+player.addEventListener('sound', talk); $('sound-toggle').onclick = () => player.sound(!player.hearing);
+const HZ = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+$('bands').innerHTML = HZ.map((f, i) => `<label><input type="range" min="-12" max="12" step="1" value="0" data-band="${i}" aria-label="${f < 1000 ? f + ' hertz' : f / 1000 + ' kilohertz'}">${f < 1000 ? f : f / 1000 + 'k'}</label>`).join('');
+$('bands').oninput = (e) => { player.eq(+e.target.dataset.band, +e.target.value); };
+$('preset').onchange = (e) => player.preset(+e.target.value);
+$('eq-play').onclick = async () => {
+  const s = player.state, silent = !player.hearing; await player.sound(true);
+  if (s.playing) { if (!silent) press1(BTN.play); } else if (s.paused) press1(BTN.play); else { player.m._emu_send_event(BTN.play, 2); }
+};
+function press1(b) { player.m._emu_send_event(b, 1); }
+function curve() {                                       // response of the ten peaking filters, over the live spectrum
+  const c = $('curve'), w = c.clientWidth, h = c.clientHeight, d = Math.min(devicePixelRatio, 2); if (c.width !== Math.round(w * d)) { c.width = w * d; c.height = h * d; }
+  const g = c.getContext('2d'), st = getComputedStyle(document.body), x = (f) => w * (Math.log2(f / 31) + .5) / 10, y = (db) => 127 - db * 8.45; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h);
+  if (player.hearing && player.analyser) {
+    const a = curve.a ??= new Float32Array(player.analyser.frequencyBinCount); player.analyser.getFloatFrequencyData(a); g.fillStyle = st.getPropertyValue('--accent'); g.globalAlpha = .5;
+    for (let i = 0; i < 80; i++) { const f0 = 31 * 2 ** (i / 8 - .5), f1 = f0 * 2 ** .125; let m = -120; for (let k = Math.max(1, Math.floor(f0 / 11.72)); k <= Math.ceil(f1 / 11.72); k++) m = Math.max(m, a[k]); const v = Math.max(0, (m + 92) / 72) * (h - 34); g.fillRect(x(f0) + 1, h - 30 - v, x(f1) - x(f0) - 2, v); }
+    g.globalAlpha = 1;
+  }
+  g.strokeStyle = st.color; g.globalAlpha = .25; g.beginPath(); g.moveTo(0, y(0)); g.lineTo(w, y(0)); g.stroke(); g.globalAlpha = 1; g.lineWidth = 3; g.beginPath();
+  for (let i = 0; i <= w; i += 3) {
+    const f = 31 * 2 ** (i / w * 10 - .5), fs = 48000, W = 2 * Math.PI * f / fs; let db = 0;
+    if (player.state.eqPreset) HZ.forEach((f0, k) => { const G = player.state.eqGains[k]; if (!G) return; const A = 10 ** (G / 40), w0 = 2 * Math.PI * f0 / fs, al = Math.sin(w0) / 2.82, co = Math.cos(w0), m = (b0, b1, b2) => { const re = b0 + b1 * Math.cos(W) + b2 * Math.cos(2 * W), im = b1 * Math.sin(W) + b2 * Math.sin(2 * W); return re * re + im * im; }; db += 10 * Math.log10(m(1 + al * A, -2 * co, 1 - al * A) / m(1 + al / A, -2 * co, 1 - al / A)); });
+    i ? g.lineTo(i, y(db)) : g.moveTo(i, y(db));
+  }
+  g.stroke(); g.lineWidth = 1;
+}
+
+// ---- taking apart
+const slider = $('explode'); let touched = false;
+const slide = (v) => { slider.value = v * 1000; slider.style.setProperty('--v', `${v * 100}%`); };
+slider.oninput = () => { touched = true; device.slow = 90; slide(slider.value / 1000); };
+$('chips').innerHTML = PARTS.map(([id, n]) => `<button data-part="${id}" aria-pressed="false">${n}</button>`).join('');
+$('tags').innerHTML = PARTS.map(([id, n]) => `<button data-part="${id}" aria-pressed="false">${n}</button>`).join(''); $('lines').innerHTML = PARTS.map(() => '<path/>').join('');
+$('chips').onclick = $('tags').onclick = (e) => {
+  const id = e.target.dataset.part; if (!id) return; const on = device.selected === id ? null : id; device.select(on); if (on && slider.value < 900) { device.slow = 420; slide(1); touched = true; }
+  all('[data-part]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.part === on)); $('part').textContent = on ? PARTS.find((p) => p[0] === on)[2] : '';
+};
+function labels() {
+  const on = device.shot === 'apart' && device.apart > .82 && device.w > 960, tags = $('tags').children, paths = $('lines').children; $('tags').style.opacity = $('lines').style.opacity = on ? Math.min(1, (device.apart - .82) / .14) : 0; $('tags').style.visibility = on ? 'visible' : 'hidden'; if (!on) return;
+  const pts = PARTS.map(([id], i) => ({ i, id, p: device.place(id) })), mid = device.w / 2, x0 = Math.max(170, device.w * .13), x1 = device.w - x0; pts.sort((a, b) => a.p[0] - b.p[0]);
+  const half = Math.ceil(pts.length / 2), box = document.querySelector('#apart .top').getBoundingClientRect(), dock = document.querySelector('.dock').getBoundingClientRect(), top = Math.max(box.bottom + 40, 90), bot = Math.max(top + 200, dock.top - 30);
+  [pts.slice(0, half), pts.slice(half)].forEach((g, right) => {
+    g.sort((a, b) => a.p[1] - b.p[1]); const gap = (bot - top) / Math.max(1, g.length - 1);
+    g.forEach((q, k) => { const y = top + gap * k, x = right ? x1 : x0, e = tags[q.i], dim = device.selected && device.selected !== q.id; e.style.transform = `translate(${x}px, ${y}px) translate(${right ? '8px' : 'calc(-100% - 8px)'}, -50%)`; e.style.opacity = paths[q.i].style.opacity = dim ? .25 : 1; paths[q.i].setAttribute('d', `M${x} ${y}L${x + (right ? -26 : 26)} ${y}L${q.p[0]} ${q.p[1]}`); });
+  });
+}
+
+// ---- bench
+const mirror = $('mirror').getContext('2d'); mirror.imageSmoothingEnabled = false;
+$('hp').onclick = () => { const v = !player.state.hpIn; player.headphones(v); player.log(v ? 'Headphones plugged in' : 'Headphones pulled out'); };
+$('usb').onclick = (e) => { const v = e.currentTarget.getAttribute('aria-pressed') !== 'true'; e.currentTarget.setAttribute('aria-pressed', v); player.usb(v); player.log(v ? 'USB cable connected' : 'USB cable removed'); };
+all('[data-scene]').forEach((b) => { b.onclick = () => { player.scene(+b.dataset.scene); player.log(b.textContent); if (b.dataset.scene === '3') $('usb').setAttribute('aria-pressed', false); }; });
+$('file').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { await player.load(f); } catch { player.log(`This browser can't read ${f.name}`); } e.target.value = ''; };
+$('shot-save').onclick = () => { const c = Object.assign(document.createElement('canvas'), { width: 400, height: 400 }), g = c.getContext('2d'); g.imageSmoothingEnabled = false; g.drawImage(player.canvas, 0, 0, 400, 400); Object.assign(document.createElement('a'), { download: 'papermp3-screen.png', href: c.toDataURL() }).click(); };
+if (self !== top) $('shot-save').hidden = true;             // an embedding page can block downloads
+$('copy-log').onclick = async (e) => { try { await navigator.clipboard.writeText(lines.join('\n')); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Not allowed'; } setTimeout(() => { e.target.textContent = 'Copy'; }, 1500); };
+const mmss = (ms) => { const s = Math.floor(ms / 1000), h = Math.floor(s / 3600); return (h ? h + ':' : '') + String(Math.floor(s / 60) % 60).padStart(h ? 2 : 1, '0') + ':' + String(s % 60).padStart(2, '0'); };
+let old = '';
+function status() {
+  const s = player.state = player.read(), idle = !s.playing && !s.paused;
+  const rows = [['Playback', idle ? 'Stopped' : s.playing ? 'Playing' : 'Paused'], ['Track', idle ? 'None' : s.artist ? `${s.title}, ${s.artist}` : s.title], ['Position', idle ? 'None' : `${mmss(s.posMs)} of ${mmss(s.lenMs)}`], ['Format', idle ? 'None' : s.format], ['Path', idle ? 'None' : s.bitPerfect ? 'Bit-perfect' : 'Processed'], ['EQ', s.eqActive ? `${s.eqPresetName}, ${(s.eqPreampTenths / 10).toFixed(1)} dB headroom` : 'Off'], ['Volume', `${s.volStep} of 16`], ['Refreshes', `${s.fullRefreshes} full, ${s.partialRefreshes} fast`]];
+  const now = JSON.stringify(rows); if (now !== old) { old = now; $('state').replaceChildren(...rows.flatMap(([a, b]) => [Object.assign(document.createElement('dt'), { textContent: a }), Object.assign(document.createElement('dd'), { textContent: b, title: b })])); }
+  $('hp').setAttribute('aria-pressed', s.hpIn); $('hp').textContent = s.hpIn ? 'Headphones in' : 'Headphones out'; $('eq-play').textContent = s.playing && player.hearing ? 'Pause music' : 'Play music';
+  if (document.activeElement?.dataset?.band === undefined || !$('bands').matches(':active')) all('[data-band]').forEach((e, i) => { const v = s.eqPreset ? s.eqGains[i] : 0; if (+e.value !== v) e.value = v; });
+  if ($('preset').value !== String(s.eqPreset)) $('preset').value = s.eqPreset;
+  $('eq-note').textContent = s.eqActive ? `To leave room for the boosts, the volume is ${(-s.eqPreampTenths / 10).toFixed(1)} dB lower.` : 'With the EQ off, the music passes through untouched.';
+}
+
+// ---- which section is on screen
+const secs = all('main > section'); let panel;
+function room() {
+  const t = document.querySelector('#apart .top'), d = document.querySelector('.dock'); device.room = { top: t.offsetTop + t.offsetHeight + 12, bottom: d.offsetTop - 6, width: innerWidth > 960 ? innerWidth - 360 : innerWidth - 24 }; device.dirty = 3;
+}
+addEventListener('resize', room); document.fonts?.ready.then(room); room();
+function where() {
+  const m = innerHeight * .5, s = secs.find((e) => { const b = e.getBoundingClientRect(); return b.top <= m && b.bottom > m; })?.id ?? 'hero'; if (document.body.dataset.shot === s) return; document.body.dataset.shot = s;
+  if (s !== 'build') device.aim(s); if (s !== 'apart' && device.selected) $('tags').querySelector('[aria-pressed=true]')?.click();
+  if (s === 'apart' && !touched) { device.slow = 700; slide(1); } if (s !== 'apart') device.slow = 260; panel?.draw();
+}
+addEventListener('scroll', where, { passive: true });
+
+// ---- run
+let last = performance.now(), slow = 0, visible = true, intro = 0;
+document.addEventListener('visibilitychange', () => { visible = !document.hidden; last = performance.now(); });
+function loop(t) {
+  requestAnimationFrame(loop); const dt = Math.min(200, t - last); last = t; if (!visible) return; const s = document.body.dataset.shot;
+  if (player.tick(dt) && device.screen) { device.screen.needsUpdate = true; device.dirty = 2; if (s === 'bench') mirror.drawImage(player.canvas, 0, 0, 400, 400); }
+  if ((slow += dt) > 120) { slow = 0; status(); if (s === 'bench') mirror.drawImage(player.canvas, 0, 0, 400, 400); }
+  if (s === 'sound') curve();
+  device.want = intro > 0 ? 0 : s === 'apart' ? slider.value / 1000 : 0; intro -= dt;
+  if (s !== 'build' && device.frame(dt)) labels();
+}
+$('sound-toggle').disabled = $('eq-play').disabled = true;
+await player.start(); $('preset').innerHTML = player.presets().map((n, i) => `<option value="${i}">${n}</option>`).join(''); $('sound-toggle').disabled = $('eq-play').disabled = false;
+requestAnimationFrame(loop);
+try {
+  await device.load(player.canvas, (p) => { $('bar').style.transform = `scaleX(${p})`; });
+  $('wait').hidden = true; look(); if (!calm && scrollY < innerHeight / 2) { device.apart = 1; device.slow = 520; device.spin.y = -100; device.spin.home = true; }
+} catch (e) { $('wait-text').textContent = 'The 3D model did not load. The buttons and the bench still work.'; console.error(e); }
+if (tuning) panel = tune(config, defaults, device, look, () => (document.body.dataset.shot === 'build' ? 'numbers' : document.body.dataset.shot));
+where(); window.papermp3 = { player, device };
