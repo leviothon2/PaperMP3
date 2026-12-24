@@ -38,7 +38,7 @@ third_party/ fetch.sh pins: STM32CubeU5 (HAL + CMSIS submodules), FatFs R0.15,
 
 ## Build
 
-**Step-by-step guide: `BUILDING.md`.** It covers ready-made files in `release\`, VS Code (one-click build/flash/debug via `CMakePresets.json` + `tools\vscode\`, copied to `.vscode\`), the PowerShell script, and flashing with STM32CubeProgrammer.
+**Step-by-step guide: `BUILDING.md`.** It covers ready-made files from [GitHub Releases](https://github.com/leviothon2/PaperMP3/releases), VS Code (one-click build/flash/debug via `CMakePresets.json` + `tools\vscode\`, copied to `.vscode\`), the PowerShell script, and flashing with STM32CubeProgrammer.
 
 Needs: Arm GNU toolchain (arm-none-eabi-gcc ≥ 12; built and tested with 13.2), CMake ≥ 3.22, Ninja (or Make), Git + curl for the one-time fetch.
 
@@ -133,7 +133,7 @@ The cell is a **Sony NP-BJ1** ("J" type, 3.6 V, 700 mAh / 2.5 Wh, 4.2 V terminat
 
 ## Design decisions
 
-Full rationale (including the LVGL / 1-bpp / grayscale trade-offs) lives in `../software_design_decisions.md`. Summary:
+Summary:
 
 **Clocking — the DAC owns the audio clock.** The only crystal on V2 is the 22.5792 MHz on the CS43131 (there is **no LSE** — PC14/PC15 are unconnected — so the RTC runs from LSI and is used only as the sleep wake-up timer). The MCU runs HSI16→PLL at 160 MHz; USB runs HSI48+CRS synced to SOF; SAI1's kernel clock is the CS43131 CLKOUT (11.2896 MHz) on PA0/AUDIOCLK. The DAC is always the I²S master and the SAI a slave transmitter, so no MCU-PLL jitter ever touches the audio path.
 

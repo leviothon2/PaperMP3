@@ -1,6 +1,6 @@
 # Display drive (2.7.0): where the code comes from and how to keep it in step
 
-The player's panel code is a fork of the display driver of **InkBoy** (MIT, [github.com/kuslota/InkBoy](https://github.com/kuslota/InkBoy)), taken through the **display-test firmware** (`../display test firmware`, dt-0.2.1), which ported it to this board and measured it on the glass. Upstream InkBoy was checked again on 2026-11-12: its last commit is from 2026-10-22, before the display-test port, so there is nothing newer to pick up.
+The player's panel code is a fork of the display driver of **InkBoy** (MIT, [github.com/kuslota/InkBoy](https://github.com/kuslota/InkBoy)), taken through the **display-test firmware** (dt-0.2.1, not in this repository), which ported it to this board and measured it on the glass. Upstream InkBoy was checked again on 2026-11-12: its last commit is from 2026-10-22, before the display-test port, so there is nothing newer to pick up.
 
 ## File map
 

@@ -12,7 +12,7 @@ Display - 1.54" 200x200 e-paper
 Power - nPM1300 PMIC (charger, fuel gauge, two bucks) + TPS7A20 low-noise LDO
 Storage - Tool-free microSD
 Battery - Sony NP-BJ1 "J type", 700 mAh
-USB-C - Charging, mass storage, or USB DAC
+USB-C - Charging or mass storage (USB DAC was removed in firmware 2.9.5)
 Runtime - ~35 h estimated (see below)
 
 # Project Overview
@@ -35,11 +35,13 @@ Runtime - ~35 h estimated (see below)
 
 ![Sony J type battery.jpg](https://image.easyeda.com/oshwhub/pullImage/fcb1e8d5b3054fc581736d4f08ce5950.jpg)
 
-**USB-C.** Plug in and the screen asks what you want: storage, USB DAC (the player becomes an external DAC), or charge only.
+**USB-C.** Plug in and the screen asks what you want: storage or charge only. (USB DAC mode was removed in firmware 2.9.5.)
 
 ![render_19_usb_prompt.png](https://image.easyeda.com/oshwhub/pullImage/63178cb9e0df4c2eaa75c1a33af549ab.png)
 
-# Software - More details in Documentation/Firmware/README.md
+# Software - More details in [Documentation/Firmware/README.md](Documentation/Firmware/README.md)
+Source code is in [firmware/](firmware/), build steps are in [firmware/BUILDING.md](firmware/BUILDING.md), and ready-to-flash files are on the [Releases](https://github.com/leviothon2/PaperMP3/releases) page.
+
 **Code written with AI (Opus 5.5 and Fable 5.2).** Im working with a friend to get human written firmware that is written indipendently, but for now for testing hardware functionality and new features, its been working really well.
 
 **Formats** - Built to play DSD (DSD64 and maybe DSD128 as DoP), FLAC, WAV, Opus, MP3 and AAC/M4A, so most files should work. Only M4A and FLAC have been tested, but I'll update this post as I test more.

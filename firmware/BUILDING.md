@@ -4,7 +4,7 @@ There are three ways to get the `.hex`. Pick one:
 
 | Way | You need | Good for |
 |---|---|---|
-| **A. Use the pre-built files** in `release\` | nothing to install except a flashing tool | trying the firmware right now |
+| **A. Use the pre-built files** from [GitHub Releases](https://github.com/leviothon2/PaperMP3/releases) | nothing to install except a flashing tool | trying the firmware right now |
 | **B. VS Code** (recommended for development) | VS Code + STM32CubeCLT (or Arm GCC + CMake + Ninja) | editing, one-click build, flash and debug |
 | **C. PowerShell script** `tools\build_windows.ps1` | the script installs what it needs | building from a terminal without VS Code |
 
@@ -14,13 +14,12 @@ STM32CubeProgrammer **does not compile** code. It only loads a finished `.hex`/`
 
 ## A. Pre-built files (no compiling)
 
-`release\` holds the current build:
+Download these from the newest entry on [GitHub Releases](https://github.com/leviothon2/PaperMP3/releases):
 
 | File | Use |
 |---|---|
 | `paper_mp3_v3.1.0_beta.hex` | flash this (contains the address, safest choice) |
 | `paper_mp3_v3.1.0_beta.bin` | raw image; flash at address `0x08000000` |
-| `paper_mp3_v3.1.0_beta.elf` | same image with debug symbols, for a debugger |
 | `SHA256SUMS.txt` | checksums |
 
 Go straight to **D. Flashing**.
@@ -141,7 +140,7 @@ cmake --build --preset release
 
    Click **Apply** only if you changed something.
 5. Open the **Erasing & programming** tab (left toolbar, second icon):
-   - **File path:** Browse → `build\paper_mp3.hex` (or `release\paper_mp3_v3.1.0_beta.hex`).
+   - **File path:** Browse → `build\paper_mp3.hex` (or the `.hex` you downloaded).
    - Tick **Verify programming** and **Run after programming**.
    - Click **Start Programming**. Expect about 20–40 s with a clone probe at 480 kHz, or 3–6 s with an STLINK-V3.
 6. "File download complete" plus "Verify OK" means it's done. Click **Disconnect**. The e-ink should show **"PaperMP3"**.
@@ -166,4 +165,4 @@ Using a `.bin` instead of a `.hex`: set **Start address = 0x08000000**.
 | `Third-party sources missing - run third_party/fetch.sh first` | In Git Bash: `cd` to the firmware folder, then `./third_party/fetch.sh`. |
 | CubeProgrammer: `No STM32 target found` | Check wiring and common GND, lower to 100 kHz, use Mode Normal / Software reset. See `BRINGUP.md` §4. |
 | CubeProgrammer: ST-LINK firmware too old | Use the OpenOCD task instead; don't firmware-update a clone. |
-| Changes don't seem to take effect | Make sure you flashed `build\…`, not the older `release\…` file. |
+| Changes don't seem to take effect | Make sure you flashed `build\…`, not an older downloaded file. |
