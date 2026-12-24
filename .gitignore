@@ -5,6 +5,9 @@
 /firmware/tools/ui_sim/ui_sim
 /firmware/tools/host_test/ff_host/
 /firmware/tools/host_test/host_test_*
+/firmware/tools/host_test/*_fixtures.h
+/firmware/tools/host_test/fontpack_test.bin
+/firmware/tools/host_test/utf8_host.c
 *.elf
 *.map
 *.o
