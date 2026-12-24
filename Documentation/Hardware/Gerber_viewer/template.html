@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaperMP3 board viewer</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; height: 100dvh; display: grid; grid-template-columns: 270px 1fr; font: 15px/1.45 system-ui, sans-serif; background: #f1f0ec; color: #1b1c1e; }
+  aside { padding: 20px 18px; overflow-y: auto; border-right: 1px solid #cfcdc6; background: #faf9f6; }
+  h1 { font-size: 19px; margin: 0 0 2px; }
+  a { color: #1b1c1e; }
+  h2 { font-size: 13px; margin: 20px 0 6px; color: #55575b; font-weight: 600; }
+  select, button { font: inherit; color: inherit; background: #fff; border: 1px solid #a9a8a2; border-radius: 4px; padding: 7px 10px; }
+  select { width: 100%; }
+  button { cursor: pointer; }
+  button[aria-pressed=true] { background: #1b1c1e; border-color: #1b1c1e; color: #fff; }
+  :focus-visible { outline: 3px solid #3f7fe0; outline-offset: 1px; }
+  .row { display: flex; gap: 6px; }
+  .row button { flex: 1; }
+  #note { margin: 8px 0 0; }
+  #facts { margin: 4px 0 0; color: #55575b; }
+  label { display: flex; align-items: center; gap: 8px; padding: 4px 0; cursor: pointer; }
+  .sw { width: 14px; height: 14px; border: 1px solid #77787b; flex: none; }
+  main { position: relative; overflow: hidden; min-width: 0; min-height: 0; touch-action: none; cursor: grab; }
+  main.drag { cursor: grabbing; }
+  main.layers { background: #15171a; }
+  #stage { position: absolute; inset: 0; transform-origin: 0 0; display: grid; place-items: center; }
+  #stage > svg { width: 92%; height: 92%; }
+  #zoom { position: absolute; right: 14px; bottom: 14px; display: flex; gap: 6px; }
+  @media (max-width: 700px) {
+    body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid #cfcdc6; max-height: 46dvh; padding: 14px; }
+    h2 { margin-top: 12px; }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <h1>PaperMP3 board viewer</h1>
+  <a href="https://github.com/leviothon2/PaperMP3">Project on GitHub</a>
+  <h2><label for="board" style="padding:0">Board</label></h2>
+  <select id="board"></select>
+  <p id="note"></p>
+  <p id="facts"></p>
+  <h2>View</h2>
+  <div class="row" id="views">
+    <button data-v="top">Top</button><button data-v="bottom">Bottom</button><button data-v="layers">Layers</button>
+  </div>
+  <div id="layerbox" hidden><h2>Layers, seen from the top</h2><div id="list"></div></div>
+</aside>
+<main id="main" tabindex="0" aria-label="Board drawing. Drag to move, scroll or pinch to zoom.">
+  <div id="stage"></div>
+  <div id="zoom"><button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button><button id="fit">Fit</button></div>
+</main>
+<script id="data" type="application/json">/*BOARDS*/</script>
+<script>
+const boards = JSON.parse(document.getElementById('data').textContent);
+const $ = (id) => document.getElementById(id), stage = $('stage'), main = $('main');
+let b = boards[0], view = 'top', t = { x: 0, y: 0, k: 1 };
+const apply = () => { stage.style.transform = `translate(${t.x}px,${t.y}px) scale(${t.k})`; };
+const fit = () => { t = { x: 0, y: 0, k: 1 }; apply(); };
+function zoomAt(f, x, y) {
+  const k = Math.min(40, Math.max(0.5, t.k * f)); f = k / t.k;
+  t = { x: x - (x - t.x) * f, y: y - (y - t.y) * f, k }; apply();
+}
+function draw() {
+  $('note').textContent = b.note;
+  $('facts').textContent = `${b.size}, ${b.copper} copper layers`;
+  for (const n of $('views').children) n.setAttribute('aria-pressed', n.dataset.v === view);
+  $('layerbox').hidden = view !== 'layers'; main.classList.toggle('layers', view === 'layers');
+  if (view !== 'layers') { stage.innerHTML = b[view]; return; }
+  stage.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="${b.view.join(' ')}"><g transform="scale(1,-1)" fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round" stroke-width="0">` +
+    b.layers.map((l, i) => `<g data-i="${i}" opacity=".85" fill="${l.colour}" stroke="${l.colour}" color="${l.colour}" style="display:${l.on ? 'inline' : 'none'}">${l.svg}</g>`).join('') + '</g></svg>';
+  $('list').replaceChildren(...b.layers.map((l, i) => {
+    const e = document.createElement('label'), c = document.createElement('input'), s = document.createElement('span');
+    c.type = 'checkbox'; c.checked = l.on; s.className = 'sw'; s.style.background = l.colour;
+    c.onchange = () => { l.on = c.checked; stage.querySelector(`g[data-i="${i}"]`).style.display = l.on ? 'inline' : 'none'; };
+    e.append(c, s, l.label); return e;
+  }).reverse());
+}
+for (const x of boards) $('board').add(new Option(x.name, x.id));
+$('board').onchange = (e) => { b = boards.find((x) => x.id === e.target.value); fit(); draw(); };
+$('views').onclick = (e) => { if (e.target.dataset.v) { view = e.target.dataset.v; draw(); } };
+const mid = (f) => zoomAt(f, main.clientWidth / 2, main.clientHeight / 2);
+$('in').onclick = () => mid(1.4); $('out').onclick = () => mid(1 / 1.4); $('fit').onclick = fit;
+main.addEventListener('wheel', (e) => { e.preventDefault(); const r = main.getBoundingClientRect(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+main.addEventListener('keydown', (e) => {
+  if (e.target !== main) return;
+  const m = { ArrowLeft: [40, 0], ArrowRight: [-40, 0], ArrowUp: [0, 40], ArrowDown: [0, -40] }[e.key];
+  if (m) { t.x += m[0]; t.y += m[1]; apply(); e.preventDefault(); }
+  else if (e.key === '+' || e.key === '=') mid(1.4); else if (e.key === '-') mid(1 / 1.4); else if (e.key === '0') fit();
+});
+const pts = new Map();
+main.addEventListener('pointerdown', (e) => { if (e.target.closest('#zoom')) return; main.setPointerCapture(e.pointerId); pts.set(e.pointerId, e); main.classList.add('drag'); });
+main.addEventListener('pointermove', (e) => {
+  const p = pts.get(e.pointerId); if (!p) return;
+  if (pts.size === 1) { t.x += e.clientX - p.clientX; t.y += e.clientY - p.clientY; apply(); }
+  else if (pts.size === 2) {
+    const o = [...pts.values()].find((q) => q.pointerId !== e.pointerId), r = main.getBoundingClientRect();
+    const d = (a) => Math.hypot(a.clientX - o.clientX, a.clientY - o.clientY) || 1;
+    zoomAt(d(e) / d(p), (e.clientX + o.clientX) / 2 - r.left, (e.clientY + o.clientY) / 2 - r.top);
+  }
+  pts.set(e.pointerId, e);
+});
+for (const n of ['pointerup', 'pointercancel']) main.addEventListener(n, (e) => { pts.delete(e.pointerId); if (!pts.size) main.classList.remove('drag'); });
+draw();
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "papermp3-gerber-viewer",
+  "private": true,
+  "type": "module",
+  "description": "Builds the PaperMP3 board viewer from the Gerber zips",
+  "scripts": { "build": "node build.mjs", "previews": "node build.mjs --previews" },
+  "dependencies": { "fflate": "^0.8.2", "pcb-stackup": "^4.2.8" },
+  "optionalDependencies": { "@resvg/resvg-js": "^2.6.2" }
+}
