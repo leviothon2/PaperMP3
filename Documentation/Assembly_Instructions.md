@@ -1,7 +1,7 @@
 # Assembling processes
 The MP3 player has the following parts, the board must have already been flashed:
 
-![parts layed out.JPG](https://image.easyeda.com/oshwhub/pullImage/38632730dc604d7f80f451e8d49237cb.jpg)
+<img src="Images/parts-laid-out.jpg" alt="All the parts laid out" width="600">
 
 1. Outside shell (3.2x5mm M2 heatset inserts x4)
 2. Inner subframe (5x1mm Magnets x3, 3.2x5mm M2 heatset inserts x4)
@@ -18,42 +18,42 @@ The MP3 player has the following parts, the board must have already been flashed
 
 Start by melting all 8 heatset inserts and supergluing all 10 magnets into their respective holes. Ensure that the magnets on the inner subframe and back panel stick together.
 
-![Midplate topside.JPG](https://image.easyeda.com/oshwhub/pullImage/6dbf0800db6f4eb0bcc206a1ecb7ea32.jpg)
-![Midplate left side.JPG](https://image.easyeda.com/oshwhub/pullImage/ce5b608a92324a3889d66bb3daadd084.jpg)
-![Midplate right side.JPG](https://image.easyeda.com/oshwhub/pullImage/684b72d2621048ed9c258630ccf16249.jpg)
+<img src="Images/subframe-top.jpg" alt="Inner subframe, top" width="600">
+<img src="Images/subframe-left.jpg" alt="Inner subframe, left side" width="600">
+<img src="Images/subframe-right.jpg" alt="Inner subframe, right side" width="600">
 
-![Shell.JPG](https://image.easyeda.com/oshwhub/pullImage/fdbd026f846f440eaf82713ab8030327.jpg)
+<img src="Images/shell.jpg" alt="Outside shell" width="600">
 
 Place the outershell face down on your workspace and put in all of the buttons. The side mounted volume rocker has a small dimple to hold the rocker in place, Iphone 5 volume rocker should work but you will need to grind out this dimple for them to fit.
 
-![Shell with buttons.JPG](https://image.easyeda.com/oshwhub/pullImage/6a1ab9ba1e2d4107a7238ce23eb9204e.jpg)
+<img src="Images/shell-with-buttons.jpg" alt="Outside shell with the buttons in place" width="600">
 
 Carefully connect your display to the PCB. 
 
-![PCB.JPG](https://image.easyeda.com/oshwhub/pullImage/d330b44b9d2149f0b306ee499fb4b670.jpg)
+<img src="Images/pcb.jpg" alt="The board with the display connected" width="600">
 
 While slightly angling the housing down towards the volume rocker carefully put in the PCB assembly. Be incredibly careful with the display, I would look from under and wiggle it with my finger to make sure its seated correctly. Lightly screw 2 Flat thinhead screws in the top two holes and two brass standoffs in the bottom two holes. Make sure to test all the buttons before fully torquing down the screws, the volume buttons might have some issues if they are not seated correctly, reflow them accordingly.
 
-![Half assembled.JPG](https://image.easyeda.com/oshwhub/pullImage/9c3882cc2c744555b84386ec2b716c86.jpg)
+<img src="Images/half-assembled.jpg" alt="The board fitted in the shell" width="600">
 
 Put the main assembly aside and pick up the inner subframe. At the bottom, slide in the battery board, it should slide in and not forced. Screw in two countersunk asthetic screws:)
 
-![Midplate with battery fully out.JPG](https://image.easyeda.com/oshwhub/pullImage/6b28b97ac8d14e64806f26e170f77f64.jpg)
+<img src="Images/battery-board-out.jpg" alt="Battery board next to the subframe" width="600">
 
-![Midplate with battery half out.JPG](https://image.easyeda.com/oshwhub/pullImage/5e156cb536ff44a9b5cb2b17368680c3.jpg)
-![Midplate with battery board.JPG](https://image.easyeda.com/oshwhub/pullImage/47fe5b18161842dd8403a4f656c32d79.jpg)
+<img src="Images/battery-board-half-in.jpg" alt="Battery board halfway in" width="600">
+<img src="Images/battery-board-in.jpg" alt="Battery board fully in" width="600">
 
 
 Ensuring the Battery board is flush to the bottom edge of the inner subframe slide it ontop of the PCB in the main assembly. Do not force anything, ensure that its pushed in as flat as possible. If you catch any snags 1. Stop what you are doing and take out the inner subframe. 2. once its out make sure you push the volume rocker's flush to the outside wall. 3. Make sure that the microsd card slot isnt populated. 4. Check if any heatset inserts have snagged, this includes the heatset inserts under the PCB. 
 
 Verify that the inner subframe is fully seated by checking that you can see the brass heatset inserts from the side. Start with the 2 countersunk screws on the inside*. Starting from the top of the unit (by the usb c and 3.5mm jack) going down, screw in the 4 flat thinhead screws.
 
-![Back no batt.JPG](https://image.easyeda.com/oshwhub/pullImage/c746b8e97bc0438da2f95bfe9cd3ee84.jpg)
-![assembled without top screw 2.JPG](https://image.easyeda.com/oshwhub/pullImage/4d4ef88cc79546e7a424f9a02df74e18.jpg)
+<img src="Images/back-without-battery.jpg" alt="Back of the player without the battery" width="600">
+<img src="Images/top-edge.jpg" alt="Top edge with the jack, screw insert and USB-C port" width="600">
 
 Put in an SD card, the battery and backcover. Enjoy!
 
-![Back w batt.JPG](https://image.easyeda.com/oshwhub/pullImage/d8b8ee6932714684a31df99b11911460.jpg)
+<img src="Images/back-with-battery.jpg" alt="Back of the player with the battery in" width="600">
 
 # Finished product display
-![Finished.JPG](https://image.easyeda.com/oshwhub/pullImage/d34f54a020f5469f91808c0146f3c1f7.jpg)
+<img src="Images/finished.jpg" alt="Finished player" width="600">

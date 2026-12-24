@@ -1,64 +1,106 @@
 # PaperMP3
-Low-power e-ink (ipod like) MP3 player with an STM32U575, CS43131 hi-fi DAC, swappable battery, SD card and 35 hours of battery life. This project has also been uploaded to JLCspark2026. https://oshwlab.com/p19lgod/project_dcujfckz
-# Project introduction
-A compact, low-power portable E-INK music player built around a "hi-fi" DAC. It is designed for long battery life (aprox 35 hours of playtime), clean audio and an ultra low power display that stays readable. It runs on a user-replaceable camera battery, so a spare battery can be swapped in and a worn one replaced without tools. 
 
-![shot with hand.jpg](https://image.easyeda.com/oshwhub/pullImage/2ea9d658542d4ed9aa4715cf3eacf897.jpg)
-(Funky colours because I ran out of filiment)
+[![Firmware build](https://github.com/leviothon2/PaperMP3/actions/workflows/firmware.yml/badge.svg)](https://github.com/leviothon2/PaperMP3/actions/workflows/firmware.yml)
 
-MCU -	STM32U575RGT6 (Cortex-M33), running at 1.8 V
-Audio - CS43131 DAC + Class-H headphone amp, 3.5 mm jack
-Display - 1.54" 200x200 e-paper
-Power - nPM1300 PMIC (charger, fuel gauge, two bucks) + TPS7A20 low-noise LDO
-Storage - Tool-free microSD
-Battery - Sony NP-BJ1 "J type", 700 mAh
-USB-C - Charging or mass storage (USB DAC didn't work reliably and was removed in firmware 2.9.5)
-Runtime - ~35 h estimated (see below)
+A pocket e-ink music player with a hi-fi DAC, a swappable camera battery and an estimated 35 hours of playback.
 
-# Project Overview
-**BOM** Estimated cost (if you already have a 3d printer) is around £50.
+<img src="Documentation/Images/player-in-hand.jpg" alt="PaperMP3 held in one hand with earphones plugged in, showing the main menu" width="720">
 
-**Audio.** The STM32U575 feeds the CS43131 over I2S. The only crystal (that will be replaced with an oscilator) in the system is for the DAC and is really annoying to source (22.5792 MHz), but it allows the audio clock to be set by the DAC so there is no MCU PLL jitter on the signal path. Both the 44.1 kHz and 48 kHz families are generated natively, so there's no resampling for most files. (macro shots make my soldering look terrible)
-![stm32.jpg](https://image.easyeda.com/oshwhub/pullImage/396b406154bb4bfd9db1fc60ce3c397c.jpg)
+[Download firmware](https://github.com/leviothon2/PaperMP3/releases) · [Build guide](Documentation/Assembly_Instructions.md) · [Parts list](Documentation/Hardware/BOM/README.md) · [Board viewer](https://leviothon2.github.io/PaperMP3/) · [All screens](Documentation/Firmware/Renders/README.md) · [OSHWLab](https://oshwlab.com/p19lgod/project_dcujfckz)
 
-**Display.** The e-ink screen display firmware is forked from inkboy (https://github.com/kuslota/InkBoy). It shows album art pulled from the embedded metadata of your song files (JPEG art, dithered down to 200x200 black and white). I got this display from alixpress (Goodisplay). Song content looks like this.
+| | |
+|---|---|
+| Processor | STM32U575RGT6 (Cortex-M33), running at 1.8 V |
+| Audio | CS43131 DAC with Class-H headphone amp, 3.5 mm jack |
+| Formats | MP3, AAC/M4A, FLAC, WAV, Opus, DSD64 and DSD128 (as DoP) |
+| Display | 1.54" e-paper, 200 × 200 |
+| Power | nPM1300 PMIC (charger, fuel gauge, two bucks) and TPS7A20 low-noise LDO |
+| Battery | Sony NP-BJ1, 700 mAh, swapped without tools |
+| Storage | microSD, swapped without tools |
+| USB-C | Charging and USB storage |
+| Cost | About £50 in parts, if you already have a 3D printer |
 
-![24_now_playing_no_headphones.png](https://image.easyeda.com/oshwhub/pullImage/a744e596374e4423a876894e3fb59082.png)
+**Status:** the V2 board is built and working, and every feature of firmware 3.1.0 has been tested on it.
 
-**Controls.** Five buttons: skip, back, play/pause, Vol+ and Vol-. Double-tapping play/pause acts as "back" (I couldent find a nice place to put a seperate back button). A long press on play/pause resumes whatever you were last playing.
+## What it does
 
-**Storage and settings.** Music, playlists and settings all live on the microSD card, under the battery. Settings can be changed in the on-device menu or by editing a plain settings.txt, so updating firmware or moving to a new device means songs, preferences and playlists stay.
+| <img src="Documentation/Firmware/Renders/main_menu.png" width="190" alt="Main menu"> | <img src="Documentation/Firmware/Renders/now_playing.png" width="190" alt="Now playing screen with album art"> | <img src="Documentation/Firmware/Renders/quick_menu.png" width="190" alt="Quick menu with sleep timer and queue"> | <img src="Documentation/Firmware/Renders/podcasts.png" width="190" alt="Podcast list with time left"> |
+|---|---|---|---|
+| Main menu | Now playing | Quick menu | Podcasts |
 
-![render_11_settings_page1.png](https://image.easyeda.com/oshwhub/pullImage/aed83f8118874fe6b0e0b690de6162e7.png)
+- **Music library:** browse by song, album, artist or playlist, built from the tags in your files.
+- **Album art** in four shades of gray, from JPEG or PNG covers.
+- **Sound:** gapless playback and a 10-band EQ. The 44.1 kHz and 48 kHz families both play natively, so most files aren't resampled.
+- **Podcasts:** every episode remembers its position, with speeds from 0.8x to 2x.
+- **Quick menu:** sleep timer, loop and the queue, without leaving the song.
+- **Five buttons:** skip, back, play/pause, volume up and volume down. Double-press play/pause to go back.
+- **Everything stays on the card:** music, playlists and a plain `settings.txt`, so they survive a firmware update or a move to another player.
+- **Updates from the SD card**, with automatic rollback if the new version keeps restarting.
 
-**Power and Battery.** The 700 mAh NP-BJ1 should give an estimated 35 hours of playback. This goes through a PMIC (nPM1300) from nordic which handles charging, fuel gauge and usb charging. There is also a seperate low noise LDO (TSP7A2018) for the analogue side of the AMP (CS43131). Both the Battery and microsd card can be toolesly removed with back cover held in with magnets.
+The [firmware guide](Documentation/Firmware/README.md) explains every setting.
 
-![Sony J type battery.jpg](https://image.easyeda.com/oshwhub/pullImage/fcb1e8d5b3054fc581736d4f08ce5950.jpg)
+## Build your own
 
-**USB-C.** Plug in and the screen asks what you want: storage or charge only. (USB DAC mode was removed in firmware 2.9.5.)
+1. Order the **V2** boards using the [Gerber files](Documentation/Hardware/Gerber_files/README.md) and the parts on the [parts list](Documentation/Hardware/BOM/README.md).
+2. Print the case from the [CAD files](Documentation/CAD/README.md).
+3. Flash the `.hex` from [Releases](https://github.com/leviothon2/PaperMP3/releases) over SWD before you assemble it, because the SWD pins are under the display. **V2 uses 1.8 V logic, so use a probe that supports 1.8 V or a level shifter.** See [Flashing](firmware/BUILDING.md).
+4. Follow the [assembly guide](Documentation/Assembly_Instructions.md).
 
-![render_19_usb_prompt.png](https://image.easyeda.com/oshwhub/pullImage/63178cb9e0df4c2eaa75c1a33af549ab.png)
+After that, firmware updates go through the SD card.
 
-# Software - More details in [Documentation/Firmware/README.md](Documentation/Firmware/README.md)
-Source code is in [firmware/](firmware/), build steps are in [firmware/BUILDING.md](firmware/BUILDING.md), and ready-to-flash files are on the [Releases](https://github.com/leviothon2/PaperMP3/releases) page.
+<img src="Documentation/Images/parts-laid-out.jpg" alt="All the parts laid out: case, board, display, back cover, subframe, buttons, screws, microSD card and battery" width="720">
 
-**Code written with AI (Opus 5.5 and Fable 5.2).** Im working with a friend to get human written firmware that is written indipendently, but for now for testing hardware functionality and new features, its been working really well.
+## Hardware
 
-**Formats** - Plays DSD (DSD64 and DSD128 as DoP), FLAC, WAV, Opus, MP3 and AAC/M4A. All features of firmware 3.1.0 have been tested on the V2 board.
+| <img src="Documentation/Hardware/Board_images/v2_top.png" width="230" alt="Top of the V2 board"> | <img src="Documentation/Hardware/Board_images/v2_bottom.png" width="230" alt="Bottom of the V2 board"> |
+|---|---|
+| V2, display side | V2, component side |
 
-![dont steal music.JPG](https://image.easyeda.com/oshwhub/pullImage/e4c863eb08114d4ab05d75fe75eaa7b1.jpg)
+| Board | Status |
+|---|---|
+| V1 | Scrapped after power problems |
+| **V2** | **Built and tested. This is the one to make** |
+| V2.5 | Unfinished, a cheaper version of V3 |
+| V3 | Designed but not built. Needs via-in-pad and factory assembly |
 
-# Mistakes and learning outcomes
-- **V1 burned the PMIC (probably).** I had the 1.8 V and 3.3 V rails connected to the mosfet output, and fried the PMIC on that board. For the second revision connected those lines to the correct place and added more decoupling capacitors.
-- **The 3 ohm pull-up.** On my first V2 board I soldered a 3 ohm resistor where a pull-up should go for the centre switch, and got away without killing the PMIC. Replacing it with the correct 47 k fixed things.
-- **USB DFU never worked.** I'd planned to flash over USB but getting into the bootloader is fiddly. So SWD and the SD card firmware updates are my solution.
-- **Native DSD got dropped.** V0.5 gave up the DAC's dedicated DSD pins to free up space on the board. DSD now goes out as DoP over the normal I2S link, which covers DSD64 and DSD128, but looses support for DSD256.
+[Schematics](Documentation/Hardware/Schematics/README.md) · [Gerber files](Documentation/Hardware/Gerber_files/README.md) · [Interactive board viewer](https://leviothon2.github.io/PaperMP3/)
 
-# Assembly guide
-detailed assembly guide for the V2 PCB is in Documentation/Assembly_Instructions.md
+**Audio.** The STM32U575 feeds the CS43131 over I2S. The only crystal in the system (22.5792 MHz) belongs to the DAC, which sets the audio clock, so no jitter from the processor's PLL reaches the signal. That crystal is hard to source, and I plan to replace it with an oscillator.
 
-# Stuff left to do
-- Longer screws (flat coutersunk M2 12mm) with more holes in the pcb that are closer to the edge.
+<img src="Documentation/Images/board-closeup.jpg" alt="Close-up of the processor and the crystal on the V2 board" width="720">
+
+*Macro shots make my soldering look terrible.*
+
+**Power.** The nPM1300 handles charging, the fuel gauge and USB power. A separate low-noise LDO (TPS7A2018) feeds the analogue side of the CS43131. The back cover is held on by magnets, and the battery and microSD card are behind it.
+
+<img src="Documentation/Images/battery.jpg" alt="Sony NP-BJ1 battery" width="480">
+
+**Display.** A GooDisplay 1.54" panel. Its driver is a fork of [InkBoy](https://github.com/kuslota/InkBoy), which updates menus without the usual e-ink flash.
+
+## Firmware
+
+The source is in [firmware/](firmware/), with [build steps](firmware/BUILDING.md) and a [changelog](firmware/CHANGELOG.md).
+
+**The code is written with AI (Opus 5.5 and Fable 5.2).** I'm working with a friend on separate, human-written firmware. For now, the AI-written version has worked really well for testing the hardware and trying new features.
+
+## Mistakes and lessons learned
+
+- **V1 (probably) burned the PMIC.** I had the 1.8 V and 3.3 V rails connected to the MOSFET output, which fried the PMIC on that board. V2 connects them to the correct place and has more decoupling capacitors.
+- **The 3 ohm pull-up.** On my first V2 board I soldered a 3 ohm resistor where the centre switch's pull-up should go, and got away without killing the PMIC. Replacing it with the correct 47 k fixed things.
+- **USB DFU never worked.** I'd planned to flash over USB, but getting into the bootloader is fiddly. SWD and SD card updates are my solution.
+- **USB DAC mode was dropped.** It didn't work reliably, so firmware 2.9.5 removed it.
+- **Native DSD was dropped.** V0.5 gave up the DAC's dedicated DSD pins to free up board space. DSD now goes out as DoP over the normal I2S link, which covers DSD64 and DSD128 but not DSD256.
+
+<img src="Documentation/Images/dont-steal-music.jpg" alt="Board silkscreen reading Dont steal music" width="480">
+
+## Still to do
+
+- Longer screws (flat countersunk M2 12 mm), with more holes closer to the edge of the board
 - Finish V2.5
-- Need 2Mb varient to test grayscale without loosing firmware backup. 
-- This post will keep on getting updated as I finish up this project, Im curious to hear your feedback on my ramblings.
+- Try a 2 MB version of the processor, for more firmware space alongside the backup copy
+
+Questions and feedback are welcome in [Issues](https://github.com/leviothon2/PaperMP3/issues).
+
+## Credits and license
+
+PaperMP3 is released under the [MIT License](LICENSE). The display driver comes from [InkBoy](https://github.com/kuslota/InkBoy) by kuslota. Other libraries and their licenses are listed in [THIRD_PARTY_NOTICES.md](firmware/THIRD_PARTY_NOTICES.md).
