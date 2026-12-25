@@ -5,6 +5,8 @@
   "description": "PaperMP3 launch page: the real V2 model running the firmware interface",
   "scripts": {
     "emulator": "bash emulator/build.sh",
+    "chip": "bash chip/build.sh",
+    "firmware": "curl -fL -o public/firmware.bin https://github.com/leviothon2/PaperMP3/releases/download/v3.1.0-beta/paper_mp3_v3.1.0_beta.bin",
     "dev": "node build.mjs --serve",
     "build": "node build.mjs",
     "preview": "node build.mjs --preview"

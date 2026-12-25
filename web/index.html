@@ -14,9 +14,10 @@
 <canvas id="stage" tabindex="0" aria-label="PaperMP3 in 3D. Click a button on the player to press it. Drag to turn it. Keys: Enter plays, arrows move, plus and minus change the volume."></canvas>
 <svg id="lines" aria-hidden="true"></svg>
 <div id="tags" role="group" aria-label="Parts"></div>
-<header>
+<div id="names-layer" role="group" aria-label="Components"></div>
+<header id="top">
   <a href="#hero" class="logo">PaperMP3</a>
-  <nav aria-label="Sections"><a href="#play">Try it</a><a href="#apart">Take it apart</a><a href="#sound">Sound</a><a href="#bench">Bench</a><a href="#build">Build one</a></nav>
+  <nav aria-label="Sections"><a href="#play">Try it</a><a href="#apart">Take it apart</a><a href="#sound">Sound</a><a href="#sandbox">Sandbox</a><a href="#build">Build one</a></nav>
   <button id="sound-toggle" aria-pressed="false">Turn sound on</button>
 </header>
 <main id="main">
@@ -44,7 +45,7 @@
         <div><dt>Hold play</dt><dd>return to your music</dd></div>
         <div><dt>Hold back and skip</dt><dd>quick menu, while a song plays</dd></div>
       </dl>
-      <p class="small">On a keyboard, click the player first. Then use Enter, the arrow keys, + and −. The songs and podcasts here are made up.</p>
+      <p class="small">On a keyboard, click the player first. Then use Enter, the arrow keys, + and −. The music is by real artists who gave it to the public domain. <a href="#credits">Credits</a></p>
     </div>
   </section>
 
@@ -57,17 +58,18 @@
       <label for="explode">Assembled</label><input id="explode" type="range" min="0" max="1000" value="0" aria-label="Take the player apart"><span>In pieces</span>
       <div id="chips" role="group" aria-label="Parts"></div>
       <p id="part" aria-live="polite"></p>
+      <p id="more" hidden><a class="btn" href="#board">Explore the board</a></p>
     </div>
   </section>
 
   <section id="sound">
     <div class="copy wide right">
       <h2 data-t="sound.title">Shape the sound</h2>
-      <p data-t="sound.lead">This is the player's own 10-band EQ code, running on music made in your browser. Drag a band and listen.</p>
+      <p data-t="sound.lead">This is the player's own 10-band EQ code, running live in your browser. Drag a band and listen.</p>
       <div class="eq"><canvas id="curve" aria-hidden="true"></canvas><div id="bands"></div></div>
       <div class="row"><button id="eq-play" class="btn">Play music</button><label class="pick">Preset <select id="preset"></select></label></div>
       <p id="eq-note" class="small" aria-live="polite"></p>
-      <ul class="facts"><li>MP3, AAC, FLAC, WAV, Opus and DSD</li><li>44.1 and 48 kHz play without conversion</li><li>Boosts can't clip: the volume drops to make room</li></ul>
+      <ul class="facts"><li>MP3, AAC, FLAC, WAV, Opus and DSD</li><li>44.1 and 48 kHz play without conversion</li><li>THD+N measured at −66.5 dB</li></ul>
     </div>
   </section>
 
@@ -80,7 +82,8 @@
         <li><b>700 mAh</b>Sony NP-BJ1. The Nikon EN-EL19 fits too</li>
         <li><b>4</b>shades of gray for album art</li>
       </ul>
-      <p data-t="numbers.note">The back cover is held on by magnets. Behind it are the battery and the microSD card, and neither needs a tool.</p>
+      <p data-t="numbers.note">Press the corner with the two lines and the cover rocks open on its magnets. The battery and the microSD card come out without a tool.</p>
+      <p class="acts"><button id="shut" aria-pressed="true">Close the back</button></p>
     </div>
   </section>
 
@@ -94,11 +97,11 @@
         <div class="scenes" role="group" aria-label="Situations">
           <button id="hp" aria-pressed="true">Headphones in</button><button id="usb" aria-pressed="false">USB cable</button>
           <button data-scene="0">Update library</button><button data-scene="1">Library problems</button><button data-scene="2">Unreadable card</button><button data-scene="3">Restart</button>
-          <label class="file"><input id="file" type="file" accept="audio/*">Play your own file</label>
         </div>
         <div class="log"><div><strong>Log</strong><button id="copy-log">Copy</button></div><ol id="log"></ol></div>
       </div>
-      <p class="small">Your file stays in this browser. Playing music, the battery, the card and the display are simulated. The menus, fonts, button timing and EQ are the firmware's own code. The volume is louder here than on the player.</p>
+      <p class="acts"><a class="btn" href="#sandbox">Open the sandbox</a></p>
+      <p class="small">On this page the menus, fonts, button timing and EQ are the firmware's own code; playback, the battery, the card and the display are simulated. The sandbox goes further and runs a complete firmware file.</p>
     </div>
   </section>
 
@@ -113,15 +116,58 @@
       </ol>
       <div class="end">
         <p data-t="build.note">PaperMP3 is one person's project. The V2 board is built and working, and every feature of firmware 3.1.0 has been tested on it. The firmware is written with AI.</p>
-        <p class="acts"><a class="btn" href="https://github.com/leviothon2/PaperMP3">See it on GitHub</a><a class="btn line" href="https://github.com/leviothon2/PaperMP3/releases">Download firmware</a><a class="btn line" href="boards/">Look at the boards</a></p>
+        <p class="acts"><a class="btn" href="https://github.com/leviothon2/PaperMP3">See it on GitHub</a><a class="btn line" href="https://github.com/leviothon2/PaperMP3/releases">Download firmware</a><a class="btn line" href="#board">Explore the board</a></p>
       </div>
-      <footer>
-        <p>MIT licence. The display driver comes from <a href="https://github.com/kuslota/InkBoy">InkBoy</a>. The browser version of the firmware builds on work by <a href="https://github.com/OpenToInnovate/PaperMP3">OpenToInnovate</a>.</p>
+      <footer id="credits">
+        <p>Music: <em>Be Chillin</em> by Alexander Nakarada, <em>Isolation Waltz</em> by Bryan Teoh, <em>Bleu</em> by Komiku, and <em>City Sunshine</em>, <em>Frogs Legs Rag</em>, <em>Night in Venice</em>, <em>Painting Room</em> and <em>Shenzhen Nightlife</em> by Kevin MacLeod. All public domain (CC0), from FreePD, shortened. The podcasts were written for this page and are read by a computer voice.</p>
+        <p>MIT licence. The display driver comes from <a href="https://github.com/kuslota/InkBoy">InkBoy</a>. The browser version of the menus builds on work by <a href="https://github.com/OpenToInnovate/PaperMP3">OpenToInnovate</a>. Every Gerber layer is in the <a href="boards/">board viewer</a>.</p>
         <p>Sony, Nikon and iPhone are trademarks of their owners, who have nothing to do with this project.</p>
       </footer>
     </div>
   </section>
 </main>
+
+<section id="view-board" class="view" aria-labelledby="board-h" hidden>
+  <div class="side">
+    <p class="back"><a href="#apart">Back to the player</a></p>
+    <div id="board-home">
+      <h1 id="board-h">Inside the board</h1>
+      <p class="lead">Every part on the V2 mainboard, placed and wired exactly as in the design files. Choose a part on the board, or follow a connection.</p>
+      <svg id="map" viewBox="0 0 400 330" role="group" aria-label="How the main parts connect"></svg>
+      <div id="links" role="group" aria-label="Connections"></div>
+      <p id="link-text" class="small" aria-live="polite"></p>
+    </div>
+    <div id="board-part" hidden aria-live="polite">
+      <button id="board-all">Show everything</button>
+      <h2 id="bp-title"></h2><p id="bp-meta" class="small"></p><p id="bp-text"></p>
+      <h3>Connects to</h3><ul id="bp-wires"></ul>
+    </div>
+    <p class="small">Drag to turn, scroll or pinch to zoom. With every part named, zoom in to see the names that don't fit yet.</p>
+  </div>
+  <div class="tools"><button id="flip">Show the front</button><button id="names" aria-pressed="false">Name every part</button><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
+</section>
+
+<section id="view-sandbox" class="view" aria-labelledby="sandbox-h" hidden>
+  <div class="side">
+    <p class="back"><a href="#bench">Back to the player</a></p>
+    <h1 id="sandbox-h">Sandbox</h1>
+    <p class="lead">This runs a complete firmware file, instruction by instruction, on an emulated copy of the board. Use the buttons on the player.</p>
+    <p id="sb-state" role="status">Loading the firmware and a few songs</p>
+    <h2>Firmware</h2>
+    <p id="sb-fw">PaperMP3 3.1.0</p>
+    <div class="scenes"><label class="file"><input id="fw-file" type="file" accept=".bin,.hex,.elf">Load your firmware</label><button id="fw-orig" hidden>Back to 3.1.0</button><button id="sb-restart">Restart</button></div>
+    <p class="small">Takes a .bin, .hex or .elf built for this board's STM32U575.</p>
+    <h2>Your music</h2>
+    <div class="scenes"><label class="file"><input id="song-file" type="file" accept="audio/*,.flac,.opus,.dsf,.dff,.m4a" multiple>Add files to the card</label></div>
+    <p class="small">The files go onto the emulated memory card and the player restarts to find them. They never leave this browser.</p>
+    <h2>Board</h2>
+    <div class="scenes"><button id="sb-hp" aria-pressed="true">Headphones in</button><button id="sb-card" aria-pressed="true">Card in</button></div>
+    <dl id="sb-stat" class="stat"></dl>
+    <div class="log"><div><strong>Log</strong><button id="sb-copy">Copy</button></div><ol id="sb-log"></ol></div>
+    <p class="small">The processor, e-paper controller, power chip, DAC and memory card are emulated. USB isn't. Ink speed and battery level are approximate.</p>
+  </div>
+  <div class="pad tools" role="group" aria-label="Player buttons"><button data-btn="2">Back</button><button data-btn="0">Play</button><button data-btn="1">Skip</button><button data-btn="3">Volume −</button><button data-btn="4">Volume +</button></div>
+</section>
 <script type="module" src="site.js"></script>
 </body>
 </html>

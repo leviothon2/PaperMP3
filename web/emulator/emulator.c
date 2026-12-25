@@ -276,19 +276,18 @@ typedef struct { const char *name; uint8_t album0, albums; } demo_artist_t;
 typedef struct { const char *name; uint8_t track0, tracks; } demo_album_t;
 typedef struct { const char *title; uint8_t album; uint16_t len_s; } demo_track_t;
 static const demo_artist_t k_artists[] = {
-    { "Harbour Static", 0, 2 }, { "Mira Vale", 2, 1 }, { "Night Ferry Club", 3, 1 }, { "Solder & Pine", 4, 1 },
+    { "Alexander Nakarada", 0, 1 }, { "Bryan Teoh", 1, 1 }, { "Kevin MacLeod", 2, 2 }, { "Komiku", 4, 1 },
 };
 /* in artist order, as in the real index */
 static const demo_album_t k_albums[] = {
-    { "Breakwater", 0, 3 }, { "Low Tide Radio", 3, 4 }, { "Paper Weather", 7, 4 },
-    { "Last Departure", 11, 4 }, { "Reflow", 15, 3 },
+    { "FreePD Music", 0, 1 }, { "FreePD Music", 1, 1 }, { "Chill", 2, 1 }, { "FreePD Music", 3, 4 }, { "FreePD Music", 7, 1 },
 };
+static const uint8_t k_art[] = { 0, 2, 1, 3, 4 };       /* picture for each album */
+/* Public-domain recordings (see ../audio/README.md), 96-second excerpts */
 static const demo_track_t k_tracks[] = {
-    { "Groyne", 0, 128 }, { "Salt Lines", 0, 143 }, { "Undertow", 0, 156 },
-    { "Channel 16", 1, 131 }, { "Slack Water", 1, 118 }, { "Buoy Lights", 1, 149 }, { "Signal Fades", 1, 162 },
-    { "First Snow, Second Draft", 2, 137 }, { "Fold Along the Line", 2, 124 }, { "Grey Scale", 2, 141 }, { "Ink Dries Slowly", 2, 158 },
-    { "Gate Closing", 3, 126 }, { "Car Deck", 3, 133 }, { "Midnight Crossing", 3, 171 }, { "Duty Free", 3, 119 },
-    { "Cold Joint", 4, 122 }, { "Flux", 4, 134 }, { "Tombstone", 4, 147 },
+    { "Be Chillin", 0, 96 }, { "Isolation Waltz", 1, 96 }, { "Painting Room", 2, 96 },
+    { "City Sunshine", 3, 96 }, { "Frogs Legs Rag", 3, 96 }, { "Night in Venice", 3, 96 }, { "Shenzhen Nightlife", 3, 96 },
+    { "Bleu", 4, 96 },
 };
 #define N(a) (sizeof(a) / sizeof((a)[0]))
 #define N_TRACKS N(k_tracks)
@@ -349,7 +348,7 @@ bool library_album(uint32_t i, lib_album_t *o)
 }
 bool library_album_az(uint32_t p, uint32_t *a)
 {
-    static const uint8_t az[N(k_albums)] = { 0, 3, 1, 2, 4 };
+    static const uint8_t az[N(k_albums)] = { 2, 0, 1, 3, 4 };
     if (p >= N(k_albums)) return false;
     *a = az[p];
     return true;
@@ -427,9 +426,9 @@ uint32_t playlist_enumerate(playlist_desc_t *o, uint32_t max)
 }
 bool playlist_scan_needed(void)         { return false; }
 static const uint8_t k_list_tracks[4][10] = {
-    { 4, 10, 6, 0, 9, 13 }, { 9, 3, 7, 1, 5, 10, 8, 2 }, { 16, 12, 15, 11, 14, 17 }, { 13, 5, 11, 8, 14, 1, 3, 12, 6 },
+    { 5, 7, 1, 2 }, { 0, 2, 1, 7, 5 }, { 6, 3, 0 }, { 3, 4, 6, 0, 5 },
 };
-static const uint8_t k_list_n[4] = { 6, 8, 6, 9 };
+static const uint8_t k_list_n[4] = { 4, 5, 3, 5 };
 static int s_browse_list;
 static int list_index(const char *f)
 {
@@ -447,12 +446,11 @@ bool playlist_browse_entry(uint32_t n, char *p, uint32_t l)
 }
 
 static const char *const k_pods[] = {
-    "Bits of History 88 - The Telegraph",
-    "Cheap Chips 41",
-    "The Long Commute 7 - A Three Hour Special",
-    "The Workshop Hour 212 - Hot Air",
-    "Tide Tables 19"
+    "Slow Screens 3 - Why e-paper waits",
+    "The Workshop Hour 8 - Let the metal do it",
+    "Tide Tables 19 - Low water"
 };
+static const uint32_t k_pod_ms[] = { 64313, 65071, 52558 };
 static uint32_t s_n_pods = N(k_pods);
 uint32_t podcast_refresh(void)          { return s_n_pods; }
 bool podcast_entry(uint32_t n, char *p, uint32_t l)
@@ -471,9 +469,7 @@ void podcast_name(const char *path, char *buf, uint32_t len)
 void podcast_progress(const char *path, pod_progress_t *o)
 {
     *o = (pod_progress_t){ POD_NEW, 0, 0 };
-    if (strstr(path, "Bits"))     *o = (pod_progress_t){ POD_DONE, 0, 2400000 };
-    if (strstr(path, "Long"))     *o = (pod_progress_t){ POD_STARTED, 3600000, 10980000 };
-    if (strstr(path, "Workshop")) *o = (pod_progress_t){ POD_STARTED, 700000, 2260000 };
+    if (strstr(path, "Workshop")) *o = (pod_progress_t){ POD_STARTED, 15900, 65071 };
 }
 
 /* ---- player mock --------------------------------------------------------- */
@@ -581,10 +577,10 @@ static void load_track(uint32_t pos)
         char path[256];
         podcast_entry(pos, path, sizeof path);
         podcast_name(path, s_ptags.title, sizeof s_ptags.title);
-        s_len = 2260000u;
+        s_len = k_pod_ms[pos % N(k_pods)];
         s_has_art = false;
-        snprintf(s_fmt_label, sizeof s_fmt_label, "MP3 48k");
-        sync_audio_rate(48000u);
+        snprintf(s_fmt_label, sizeof s_fmt_label, "MP3 44.1k");
+        sync_audio_rate(44100u);
     } else {
         const demo_track_t *t = &k_tracks[s_queue[pos]];
         snprintf(s_ptags.title, sizeof s_ptags.title, "%s", t->title);
@@ -593,11 +589,9 @@ static void load_track(uint32_t pos)
         s_len = t->len_s * 1000u;
         s_has_art = true;
         s_art_key = t->album + 1u;
-        make_art(t->album);
-        static const char *const fmt[] = { "FLAC 48k", "FLAC 44.1k", "Opus 48k", "MP3 44.1k", "WAV 48k" };
-        static const uint32_t rate[] = { 48000u, 44100u, 48000u, 44100u, 48000u };
-        snprintf(s_fmt_label, sizeof s_fmt_label, "%s", fmt[t->album]);
-        sync_audio_rate(rate[t->album]);
+        make_art(k_art[t->album]);
+        snprintf(s_fmt_label, sizeof s_fmt_label, "MP3 44.1k");
+        sync_audio_rate(44100u);
     }
     s_pos = 0;
     if (s_pod) {
@@ -787,89 +781,25 @@ bool cs43131_headphones_present(void)   { return s_hp_in; }
 uint32_t pipe_out_rate(void)            { return s_sample_rate; }
 bool pipe_bit_perfect(void)             { return !eq_active() && !(s_pod && settings_speed_x100(s_cfg.pod_speed) != 100); }
 
-/* ---- audio synthesizer + real EQ / SOLA processing ----------------------- */
+/* ---- recordings from the page + real EQ / SOLA processing ---------------- */
 
-static uint32_t s_synth_step;                       /* frames since the start of the track */
+static uint32_t s_step;                             /* frames since the start of the track */
 static int32_t  s_audio_pcm[4096 * 2];
 static uint32_t s_ts_rate;
 static uint16_t s_ts_speed;
 static int32_t  s_ts_tmp[2048 * 2];
 static float    s_last_eq_rate;
 
-/* Small generated pieces: a chord loop, bass, plucked notes and drums per album. Everything but the echo is a
- * function of time, so seeking just moves the clock.                                                       */
-#define ECHO 16384
-static float s_echo[ECHO][2], s_lp[4], s_form[2][2];
-static uint32_t s_echo_i;
-typedef struct { float bpm; int root; signed char chord[4][4]; float pad, bass, pluck, drum, bright; } song_t;
-static const song_t k_music[] = {
-    {  72, 45, {{0,7,12,16},{-4,8,12,15},{-7,5,12,17},{-2,10,14,17}}, .30f, .30f, .20f, .00f, .30f },
-    {  84, 48, {{0,7,11,16},{-3,9,12,16},{-7,5,12,16},{-5,7,14,17}}, .20f, .34f, .20f, .55f, .45f },
-    {  66, 50, {{0,7,14,16},{-5,7,11,16},{-3,9,12,16},{-7,9,12,17}}, .22f, .22f, .34f, .00f, .60f },
-    { 118, 41, {{0,7,12,15},{-4,8,12,15},{3,10,15,19},{-2,10,14,17}}, .16f, .40f, .24f, 1.0f, .80f },
-    { 100, 43, {{0,7,12,16},{5,9,12,17},{-3,9,12,16},{-5,7,11,14}}, .12f, .32f, .36f, .70f, .70f },
-};
-static float note(int m) { return 440.0f * powf(2.0f, (float)(m - 69) / 12.0f); }
-static float osc(double t, float f, float b)          /* soft saw: six harmonics, brighter with b */
+/* The page decodes the file that is playing and hands over 16-bit stereo at the output rate. Silence until then. */
+static const int16_t *s_pcm;
+static uint32_t s_pcm_frames, s_pcm_seq = ~0u;
+EMU_EXPORT void emu_set_pcm(const int16_t *pcm, uint32_t frames, uint32_t seq) { s_pcm = pcm; s_pcm_frames = frames; s_pcm_seq = seq; }
+static void pcm_block(float *o, int frames)
 {
-    double p = 2.0 * M_PI * (double)f * t; float v = 0, a = 1;
-    for (int h = 1; h <= 6 && f * (float)h < 15000.0f; h++, a *= b) v += a * sinf((float)fmod(p * h, 2.0 * M_PI)) / (float)h;
-    return v;
-}
-static uint32_t hash(uint32_t x) { x ^= x >> 15; x *= 0x2c1b3c6du; x ^= x >> 12; x *= 0x297a2d39u; return x ^ (x >> 15); }
-static float noise(uint32_t i) { return (float)(int32_t)hash(i * 7919u + 13u) * (1.0f / 2147483648.0f); }
-
-static void speech_block(float *o, int frames, int fs)       /* a voice-like murmur for the podcasts */
-{
-    for (int i = 0; i < frames; i++, s_synth_step++) {
-        double t = (double)s_synth_step / fs; uint32_t syl = (uint32_t)(t * 4.6); float q = (float)(t * 4.6 - syl);
-        uint32_t h = hash(syl + s_track * 977u); bool gap = (syl % 17u) > 14u || (h & 15u) == 0;
-        float f0 = 108.0f + (float)((h >> 4) & 31u) - 14.0f * q, src = 2.0f * (float)fmod(t * f0, 1.0) - 1.0f;
-        float env = gap ? 0 : sinf((float)M_PI * q); src = src * .7f + noise(s_synth_step) * (((h >> 9) & 3u) ? .05f : .5f);
-        float out = 0; const float fr[2] = { 320.0f + (float)((h >> 11) & 7u) * 70.0f, 1100.0f + (float)((h >> 14) & 7u) * 210.0f };
-        for (int k = 0; k < 2; k++) {
-            float w = 2.0f * (float)M_PI * fr[k] / (float)fs, r = .965f, y = src * .05f + 2.0f * r * cosf(w) * s_form[k][0] - r * r * s_form[k][1];
-            s_form[k][1] = s_form[k][0]; s_form[k][0] = y; out += y * (k ? .7f : 1.0f);
-        }
-        o[2 * i] = o[2 * i + 1] = out * env * .55f;
-    }
-}
-
-static void synth_frame_block(float *o, int frames, int fs)
-{
-    if (s_pod) { speech_block(o, frames, fs); return; }
-    unsigned id = s_queue[s_track % N_TRACKS], al = k_tracks[id].album; const song_t *m = &k_music[al];
-    const int up = (int)(id - k_albums[al].track0), root = m->root + (int[]){ 0, 3, -2, 5 }[up & 3];
-    const float bpm = m->bpm * (1.0f + .04f * (float)up); const double beat = 60.0 / bpm;
-    const uint32_t delay = (uint32_t)(beat * .75 * fs) % ECHO;
-    for (int i = 0; i < frames; i++, s_synth_step++) {
-        const double t = (double)s_synth_step / fs, bt = t / beat; const uint32_t b = (uint32_t)bt, bar = b / 4u, e8 = (uint32_t)(bt * 2.0);
-        const float fb = (float)(bt - b), f8 = (float)(bt * 2.0 - e8), fbar = (float)(bt / 4.0 - bar);
-        const signed char *c = m->chord[(bar + (uint32_t)up) & 3u];
-        const float in = bar < 2 ? (float)(bt / 8.0) : 1.0f, swell = sinf((float)M_PI * fbar), pe = .25f + .75f * powf(swell, .6f);
-        float pl = 0, pr = 0;
-        for (int k = 1; k < 4; k++) {
-            float f = note(root + 12 + c[k]);
-            pl += osc(t, f * 1.0025f, m->bright * .6f); pr += osc(t, f * .9975f, m->bright * .6f);
-        }
-        float g = m->pad * pe * in * .5f; pl *= g; pr *= g;
-        float bs = osc(t, note(root - 12 + c[0]), .35f) * m->bass * (m->drum > 0 ? expf(-fb * 2.2f) : pe) * fminf(fb * 60.0f, 1.0f);
-        uint32_t h = hash(e8 % 32u + id * 131u); float pk = 0;
-        if (bar >= 2 && (h & 7u) < (m->pluck > .3f ? 6u : 4u))
-            pk = osc(t, note(root + 24 + c[(h >> 3) & 3u] + ((h >> 6) & 1u ? 12 : 0)), m->bright) * m->pluck * expf(-f8 * (float)(beat * .5) * 9.0f) * fminf(f8 * 80.0f, 1.0f);
-        float dr = 0, hat = 0;
-        if (m->drum > 0 && bar >= 4) {
-            bool four = m->bpm > 110; uint32_t q = b & 3u;
-            if (four || q == 0 || q == 2) { float s_ = fb * (float)beat; dr += sinf(2.0f * (float)M_PI * (48.0f * s_ + 9.0f * (1.0f - expf(-s_ * 32.0f)))) * expf(-s_ * 9.0f) * .75f; }
-            if (q == 1 || q == 3) { float s_ = fb * (float)beat; dr += noise(s_synth_step) * expf(-s_ * 20.0f) * .22f + sinf(2.0f * (float)M_PI * 185.0f * s_) * expf(-s_ * 24.0f) * .25f; }
-            float n = noise(s_synth_step + 77u), hp = n - s_lp[2]; s_lp[2] = n;
-            hat = hp * expf(-f8 * (float)(beat * .5) * ((e8 & 1u) ? 30.0f : 70.0f)) * .06f;
-            dr *= m->drum; hat *= m->drum;
-        }
-        const uint32_t rd = (s_echo_i + ECHO - delay) % ECHO; float el = s_echo[rd][0], er = s_echo[rd][1];
-        s_echo[s_echo_i][0] = pk * .8f + er * .42f; s_echo[s_echo_i][1] = pk * .45f + el * .42f; s_echo_i = (s_echo_i + 1u) % ECHO;
-        float l = pl + bs + pk * .9f + el * .5f + dr + hat, r_ = pr + bs + pk * .7f + er * .5f + dr + hat * .7f;
-        o[2 * i] = l * .62f / (1.0f + .35f * fabsf(l)); o[2 * i + 1] = r_ * .62f / (1.0f + .35f * fabsf(r_));
+    const bool ok = s_pcm && s_pcm_seq == s_tseq;
+    for (int i = 0; i < frames; i++, s_step++) {
+        const bool in = ok && s_step < s_pcm_frames;
+        o[2 * i] = in ? (float)s_pcm[2u * s_step] / 32768.0f : 0; o[2 * i + 1] = in ? (float)s_pcm[2u * s_step + 1u] / 32768.0f : 0;
     }
 }
 
@@ -1195,7 +1125,7 @@ EMU_EXPORT void emu_clear_custom_track(void)
     s_custom_track = false;
 }
 
-EMU_EXPORT int emu_audio_fill(float *buf_lr, int frames, int sample_rate, int has_external_pcm)
+EMU_EXPORT int emu_audio_fill(float *buf_lr, int frames, int sample_rate)
 {
     if (!buf_lr || frames <= 0) return 0;
     if (s_pstate != PLAYER_PLAYING || s_cfg.volume == 0 || !player_output_allowed()) {
@@ -1206,8 +1136,8 @@ EMU_EXPORT int emu_audio_fill(float *buf_lr, int frames, int sample_rate, int ha
     {
         static uint32_t seq = ~0u, speed_ = 100;
         uint32_t want = (uint32_t)((uint64_t)s_pos * (uint32_t)sample_rate / 1000u), sp = s_pod ? settings_speed_x100(s_cfg.pod_speed) : 100u;
-        int64_t d = (int64_t)want - (int64_t)s_synth_step;
-        if (seq != s_tseq || speed_ != sp || d > sample_rate || -d > (int64_t)sample_rate * 2) s_synth_step = want;
+        int64_t d = (int64_t)want - (int64_t)s_step;
+        if (seq != s_tseq || speed_ != sp || d > sample_rate || -d > (int64_t)sample_rate * 2) s_step = want;
         seq = s_tseq; speed_ = sp;
     }
     if (s_last_eq_rate != (float)sample_rate) {
@@ -1219,7 +1149,7 @@ EMU_EXPORT int emu_audio_fill(float *buf_lr, int frames, int sample_rate, int ha
     int vol_code = (100 - (int)s_cfg.volume) * 127 / 100;
     float gain = powf(10.0f, -0.5f * (float)vol_code / 20.0f);
     bool use_ts = s_pod && settings_speed_x100(s_cfg.pod_speed) != 100u &&
-                  !has_external_pcm && (uint32_t)sample_rate <= TS_MAX_RATE;
+                  (uint32_t)sample_rate <= TS_MAX_RATE;
     if (use_ts) {
         uint16_t sp = settings_speed_x100(s_cfg.pod_speed);
         if (!ts_active() || s_ts_rate != (uint32_t)sample_rate) {
@@ -1248,7 +1178,7 @@ EMU_EXPORT int emu_audio_fill(float *buf_lr, int frames, int sample_rate, int ha
                 uint32_t room = ts_room();
                 if (!room) break;
                 if (room > 1024u) room = 1024u;
-                synth_frame_block(dst, (int)room, sample_rate);
+                pcm_block(dst, (int)room);
                 for (uint32_t i = 0; i < room * 2u; i++) {
                     float v = dst[i];
                     if (v > 0.9999f) v = 0.9999f;
@@ -1258,7 +1188,7 @@ EMU_EXPORT int emu_audio_fill(float *buf_lr, int frames, int sample_rate, int ha
                 ts_push(s_ts_tmp, room);
             }
         } else {
-            if (!has_external_pcm) synth_frame_block(dst, k, sample_rate);
+            pcm_block(dst, k);
             for (int i = 0; i < k * 2; i++) {
                 float v = dst[i];
                 if (v > 0.9999f) v = 0.9999f;
@@ -1314,7 +1244,7 @@ EMU_EXPORT const char *emu_status_json(void)
                 "\"hpIn\":%s,\"hpHighZ\":%s,\"usbState\":%d,\"fullRefreshes\":%u,\"partialRefreshes\":%u,"
         "\"title\":\"%s\",\"artist\":\"%s\",\"album\":\"%s\",\"format\":\"%s\","
         "\"posMs\":%lu,\"lenMs\":%lu,\"speedX100\":%u,\"bitPerfect\":%s,\"devMode\":%s,"
-        "\"customTrack\":%s,\"sampleRate\":%lu}",
+        "\"customTrack\":%s,\"sampleRate\":%lu,\"seq\":%lu}",
         s_pstate == PLAYER_PLAYING ? "true" : "false",
         s_pstate == PLAYER_PAUSED ? "true" : "false",
         s_pod ? "true" : "false",
@@ -1337,6 +1267,6 @@ EMU_EXPORT const char *emu_status_json(void)
         pipe_bit_perfect() ? "true" : "false",
         s_cfg.dev_mode ? "true" : "false",
         s_custom_track ? "true" : "false",
-        (unsigned long)s_sample_rate);
+        (unsigned long)s_sample_rate, (unsigned long)s_tseq);
     return s_json;
 }

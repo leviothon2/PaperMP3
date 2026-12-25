@@ -32,4 +32,6 @@ node_modules/
 /web/dist/
 /web/preview/
 /web/public/emulator.*
+/web/public/chip.*
+/web/public/firmware.bin
 /Documentation/Hardware/Gerber_viewer/site/

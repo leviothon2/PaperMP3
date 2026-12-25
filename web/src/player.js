@@ -1,6 +1,12 @@
 // The firmware running in the page: buttons in, screen and sound out.
 import createPlayer from '../public/emulator.js';
 import wasm from '../public/emulator.wasm';
+import beChillin from '../audio/be-chillin.mp3'; import waltz from '../audio/isolation-waltz.mp3'; import painting from '../audio/painting-room.mp3'; import sunshine from '../audio/city-sunshine.mp3';
+import frogs from '../audio/frogs-legs-rag.mp3'; import venice from '../audio/night-in-venice.mp3'; import shenzhen from '../audio/shenzhen-nightlife.mp3'; import bleu from '../audio/bleu.mp3';
+import slow from '../audio/slow-screens.mp3'; import workshop from '../audio/workshop-hour.mp3'; import tide from '../audio/tide-tables.mp3';
+
+export const MUSIC = { 'Be Chillin': beChillin, 'Isolation Waltz': waltz, 'Painting Room': painting, 'City Sunshine': sunshine, 'Frogs Legs Rag': frogs, 'Night in Venice': venice, 'Shenzhen Nightlife': shenzhen, Bleu: bleu };
+export const PODCASTS = { 'Slow Screens 3 - Why e-paper waits': slow, 'The Workshop Hour 8 - Let the metal do it': workshop, 'Tide Tables 19 - Low water': tide };
 
 export const BTN = { play: 0, skip: 1, back: 2, down: 3, up: 4 };
 const EVENTS = ['', 'press', 'long press', 'double press', 'repeat', 'both skip keys'];
@@ -70,31 +76,38 @@ export class Player extends EventTarget {
   }
   fill() {
     if (document.hidden) this.advance();                    // music goes on in a background tab
-    const a = this.audio; if (!this.hearing || a.state !== 'running') return;
+    this.state = this.read(); const a = this.audio; if (!this.hearing || a.state !== 'running') return;
     if (this.next < a.currentTime) this.next = a.currentTime + .06;
     // Headphone levels are close to silent on computer speakers, so the page uses a gentler volume curve than the player.
-    this.gain.gain.value = 10 ** (-.65 * this.state.volDb / 20) * (this.state.customTrack ? 1 : 2.2);
+    this.gain.gain.value = 10 ** (-.65 * this.state.volDb / 20) * 1.25;
+    if (this.state.seq !== this.have) this.fetch();
     while (this.next < a.currentTime + .34) {
-      const n = this.block, m = this.m, file = this.file && this.state.customTrack ? this.file : null;
-      if (file) {
-        const h = m.HEAPF32, o = this.buf >> 2, want = Math.round(this.state.posMs * 48);
-        if (this.at === undefined || Math.abs(this.at - want) > 24000) this.at = want;
-        if (this.state.playing) { for (let i = 0; i < n; i++) { h[o + 2 * i] = file[0][this.at + i] || 0; h[o + 2 * i + 1] = file[1][this.at + i] || 0; } this.at += n; }
-      }
-      m._emu_audio_fill(this.buf, n, 48000, file ? 1 : 0);
+      const n = this.block, m = this.m; m._emu_audio_fill(this.buf, n, 48000);
       const b = a.createBuffer(2, n, 48000), l = b.getChannelData(0), r = b.getChannelData(1), h = m.HEAPF32, o = this.buf >> 2;
       for (let i = 0; i < n; i++) { l[i] = h[o + 2 * i]; r[i] = h[o + 2 * i + 1]; }
       const s = a.createBufferSource(); s.buffer = b; s.connect(this.gain); s.start(this.next); this.next += n / 48000;
     }
   }
+  /** Gets the recording that is playing, decodes it, and hands it to the firmware's audio code. */
+  async fetch() {
+    const { seq, title, customTrack } = this.state; this.have = seq; if (!title) return;
+    try {
+      let b = customTrack ? this.own : this.cache?.title === title ? this.cache.b : null;
+      if (!b) { const u = MUSIC[title] ?? PODCASTS[title]; if (!u) return; const f = await fetch(new URL(u, document.baseURI)); if (!f.ok) throw new Error(f.status); b = await this.audio.decodeAudioData(await f.arrayBuffer()); this.cache = { title, b }; }
+      if (this.read().seq !== seq) return; this.give(b, seq);
+    } catch (e) { this.log(`Couldn't load the sound for ${title}`); console.warn(e); }
+  }
+  give(b, seq) {
+    const m = this.m, n = b.length, l = b.getChannelData(0), r = b.getChannelData(Math.min(1, b.numberOfChannels - 1)), old = this.pcm, p = this.pcm = m._malloc(n * 4), h = m.HEAP16, o = p >> 1;
+    for (let i = 0; i < n; i++) { h[o + 2 * i] = Math.max(-1, Math.min(1, l[i])) * 32767; h[o + 2 * i + 1] = Math.max(-1, Math.min(1, r[i])) * 32767; }
+    m._emu_set_pcm(p, n, seq); if (old) m._free(old);
+  }
   async load(f) {
-    await this.sound(true);
-    const b = await this.audio.decodeAudioData(await f.arrayBuffer());
-    this.file = [b.getChannelData(0), b.getChannelData(Math.min(1, b.numberOfChannels - 1))]; this.at = undefined;
+    await this.sound(true); this.own = await this.audio.decodeAudioData(await f.arrayBuffer());
     const name = f.name.replace(/\.[^.]+$/, ''), cut = name.indexOf(' - ');
     this.m.ccall('emu_set_custom_track', null, ['string', 'string', 'string', 'number', 'number'],
-      [cut > 0 ? name.slice(cut + 3) : name, cut > 0 ? name.slice(0, cut) : 'Your file', 'From this computer', b.duration * 1000, 48000]);
-    this.log('Loaded your file. It stays in this browser');
+      [cut > 0 ? name.slice(cut + 3) : name, cut > 0 ? name.slice(0, cut) : 'Your file', 'From this computer', this.own.duration * 1000, 48000]);
+    this.state = this.read(); this.log('Loaded your file. It stays in this browser');
   }
   eq(band, gain) { this.m._emu_set_eq_band(band, gain); }
   preset(p) { this.m._emu_set_eq_preset(p); }

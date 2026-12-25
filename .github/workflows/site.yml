@@ -41,6 +41,8 @@ jobs:
         run: |
           npm ci
           npm run emulator
+          npm run chip
+          npm run firmware
           npm run build
       - name: Build the board viewer
         working-directory: Documentation/Hardware/Gerber_viewer

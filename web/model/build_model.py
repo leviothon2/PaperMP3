@@ -3,7 +3,7 @@
 World frame: millimetres, x right, y up, z towards the viewer, origin at the centre of the PCB, z = 0 on its back.
 The case parts are placed by their own screw holes; parts with no CAD (battery, microSD, screws, inserts, magnets,
 standoffs, headphone jack, USB-C port, display connector and volume caps) are modelled here from datasheets, the
-assembly guide and photos. Usage: build_model.py out.glb"""
+assembly guide and photos. Usage: build_model.py out.glb, or build_model.py board.glb --board for the mainboard alone with every component separate."""
 import sys, math, collections
 import numpy as np, trimesh
 from PIL import Image
@@ -37,11 +37,11 @@ from OCP.TopAbs import TopAbs_EDGE
 # ---------------------------------------------------------------- materials (sRGB hex, roughness, metalness)
 MAT = {
     'shell': ('#8d9095', .62, 0), 'subframe': ('#e9e7e2', .62, 0), 'cover': ('#8d9095', .62, 0), 'button': ('#f1f0ec', .55, 0),
-    'steel': ('#c9ccd0', .28, 1), 'nickel': ('#d9d7d0', .2, 1), 'brass': ('#d2a14a', .28, 1), 'gold': ('#e0b04f', .25, 1),
-    'black_steel': ('#1d1e20', .38, .85), 'black': ('#17181a', .55, 0), 'chip': ('#1b1c1f', .7, 0), 'red': ('#b3261e', .5, 0),
+    'steel': ('#c2c5c9', .5, 1), 'nickel': ('#cfcdc6', .46, 1), 'magnet': ('#d9d7d0', .2, 1), 'brass': ('#c79a48', .48, 1), 'gold': ('#d9aa4c', .42, 1),
+    'rocker': ('#c4c5c1', .5, 1), 'rocker_cap': ('#cfcfca', .62, 1), 'black_steel': ('#1d1e20', .55, .85), 'black': ('#17181a', .55, 0), 'chip': ('#1b1c1f', .7, 0), 'red': ('#b3261e', .5, 0),
     'fr4': ('#14161a', .7, 0), 'fr4_gold': ('#a98a4e', .6, 0), 'ivory': ('#e9e4d6', .5, 0), 'ceramic': ('#a5825c', .6, 0), 'tin': ('#d4d6d8', .3, 1),
     'glass': ('#e8e8e4', .5, 0), 'paper': ('#dcdcd6', .8, 0), 'polyimide': ('#b87a22', .4, .1), 'sd': ('#1b1c20', .5, 0), 'sd_red': ('#c8372d', .5, 0),
-    'battery': ('#c4c7cb', .3, 1), 'battery_cap': ('#1c1d20', .55, 0), 'label': ('#eef0f1', .6, 0),
+    'battery': ('#bfc2c6', .46, 1), 'battery_cap': ('#1c1d20', .55, 0), 'label': ('#eef0f1', .6, 0),
 }
 def lin(h):
     c = [int(h[i:i+2], 16) / 255 for i in (1, 3, 5)]
@@ -89,6 +89,7 @@ def mesh(sh, lindef=.02, ang=.15, faces=None):
 
 # ---------------------------------------------------------------- scene
 scene = trimesh.Scene(); scene.graph.base_frame = 'PaperMP3'
+BOARD = '--board' in sys.argv
 count = collections.Counter(); pool = collections.defaultdict(list); tris = 0
 def put(part, V, N, F, mat, M=None, uv=None, image=None):
     """Adds triangles to the named part. The website moves parts by the name before the first '|'."""
@@ -123,19 +124,19 @@ def fuse(a, *bs):
     for b in bs: a = BRepAlgoAPI_Fuse(a, b).Shape()
     return a
 def off(c, ax, d): return tuple(c[i] + AX[ax][i] * d for i in range(3))
-def hexsock(c, ax, af, depth):
-    """hexagonal recess cutter starting at c going along ax"""
+def torx(c, ax, depth, A=1.75, B=1.27):
+    """six-lobe recess cutter starting at c going along ax; A and B are the T6 point-to-point sizes of ISO 10664"""
     n = np.array(AX[ax]); u = np.array([0, 0, 1.]) if abs(n[2]) < .5 else np.array([1., 0, 0]); v = np.cross(n, u)
     pg = BRepBuilderAPI_MakePolygon()
-    for k in range(6):
-        a = math.pi / 3 * k; q = np.array(c) + af / math.sqrt(3) * (math.cos(a) * u + math.sin(a) * v); pg.Add(P(*q))
+    for k in range(60):
+        a = math.pi / 30 * k; r = (A + B) / 4 + (A - B) / 4 * math.cos(6 * a); q = np.array(c) + r * (math.cos(a) * u + math.sin(a) * v); pg.Add(P(*q))
     pg.Close(); return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(pg.Wire()).Shape(), gp_Vec(*(n * depth))).Shape()
 
 # M2 screws: c = centre of the head's outer face, ax = direction the screw points
 def flat_screw(part, c, ax, length=4):
-    s = fuse(cyl(c, ax, 3.9, .7), cyl(off(c, ax, .7), ax, 1.9, length)); solid(part, cut(s, hexsock(off(c, ax, -.05), ax, 1.3, .6)), 'black_steel', lindef=.01)
+    s = fuse(cyl(c, ax, 3.9, .7), cyl(off(c, ax, .7), ax, 1.9, length)); solid(part, cut(s, torx(off(c, ax, -.05), ax, .6)), 'black_steel', lindef=.01)
 def csk_screw(part, c, ax, length=5):
-    s = fuse(cyl(c, ax, 3.8, .2), cone(off(c, ax, .2), ax, 3.8, 1.9, .95), cyl(off(c, ax, 1.1), ax, 1.9, length - 1.1)); solid(part, cut(s, hexsock(off(c, ax, -.05), ax, 1.3, .7)), 'black_steel', lindef=.01)
+    s = fuse(cyl(c, ax, 3.8, .2), cone(off(c, ax, .2), ax, 3.8, 1.9, .95), cyl(off(c, ax, 1.1), ax, 1.9, length - 1.1)); solid(part, cut(s, torx(off(c, ax, -.05), ax, .75)), 'black_steel', lindef=.01)
 def insert(part, c, ax, h=1.9):
     s = cut(cyl(c, ax, 3.2, h), cyl(off(c, ax, -.1), ax, 1.9, h + .2)); solid(part, s, 'brass', lindef=.01)
     for k in range(3): solid(part, cut(cyl(off(c, ax, .25 + k * .55), ax, 3.34, .3), cyl(off(c, ax, .2 + k * .55), ax, 3.1, .4)), 'brass', lindef=.02)
@@ -217,27 +218,40 @@ for k in range(2, comps.Length() + 1):
             bf = quick(f0); per[pick(d0, bf - ctr, size, max(bf[3:] - bf[:3]))].append(f)
     for m, fs in per.items():
         V, N, F = mesh(sh, *tol, fs)
-        groups[m].append((V, N, F))
-for m, g in groups.items():
+        groups[(d0 if BOARD else 'pcb', m)].append((V, N, F))
+for (part, m), g in groups.items():
     V = np.concatenate([x[0] for x in g]); N = np.concatenate([x[1] for x in g]); o = np.cumsum([0] + [len(x[0]) for x in g[:-1]]); F = np.concatenate([x[2] + i for x, i in zip(g, o)])
-    put('pcb', V, N, F, m, PCB)
+    put(part, V, N, F, m, PCB)
 
 # connectors missing from the board model
+JACK, USB, EINK = ('3.5mm', 'USB', 'EINK') if BOARD else ('pcb',) * 3
 def B(x, y, z): return (x - 20, y - 32.5, z)
 # headphone jack PJ-3401 (datasheet: 9.5 x 12.1 x 5.8, barrel 6 x 2.6, axis 3.3 above the board)
 x, y, _ = B(8, 65.95, 0)
-solid('pcb', cut(fuse(box(x - 4.75, y - 12.1, -5.8, x + 4.75, y, 0, .25), cyl((x, y - .1, -3.3), 'y', 6, 2.6)), cyl((x, y - 11.5, -3.3), 'y', 3.6, 15)), 'black', lindef=.01)
-solid('pcb', cut(box(x - 4.85, y - 10.2, -5.92, x + 4.85, y - .6, -.8, .2), box(x - 4.72, y - 11, -5.78, x + 4.72, y, 0)), 'nickel')
+solid(JACK, cut(fuse(box(x - 4.75, y - 12.1, -5.8, x + 4.75, y, 0, .25), cyl((x, y - .1, -3.3), 'y', 6, 2.6)), cyl((x, y - 11.5, -3.3), 'y', 3.6, 15)), 'black', lindef=.01)
+solid(JACK, cut(box(x - 4.85, y - 10.2, -5.92, x + 4.85, y - .6, -.8, .2), box(x - 4.72, y - 11, -5.78, x + 4.72, y, 0)), 'nickel')
 # USB-C TYPEC-701-ARP16X7 (sealed, red gasket)
 x, y, _ = B(31.6, 0, 0); zc = -2.275; y1 = 35.0
 shell_o = box(x - 4.47, y1 - 7.4, zc - 1.63, x + 4.47, y1, zc + 1.63, 1.6, 'y'); shell_i = box(x - 4.17, y1 - 6.6, zc - 1.3, x + 4.17, y1 + 1, zc + 1.3, 1.28, 'y')
-solid('pcb', cut(shell_o, shell_i), 'nickel', lindef=.01); solid('pcb', box(x - 3.35, y1 - 6.7, zc - .35, x + 3.35, y1 - .9, zc + .35, .1), 'black')
-for i in range(12): solid('pcb', box(x - 2.85 + i * .5, y1 - 4.6, zc - .38, x - 2.6 + i * .5, y1 - 1.1, zc + .38), 'gold')
-solid('pcb', cut(box(x - 4.75, y1 - 1.6, zc - 1.9, x + 4.75, y1 - .7, zc + 1.9, 1.85, 'y'), box(x - 4.46, y1 - 2, zc - 1.62, x + 4.46, y1, zc + 1.62, 1.6, 'y')), 'red')
+solid(USB, cut(shell_o, shell_i), 'nickel', lindef=.01); solid(USB, box(x - 3.35, y1 - 6.7, zc - .35, x + 3.35, y1 - .9, zc + .35, .1), 'black')
+for i in range(12): solid(USB, box(x - 2.85 + i * .5, y1 - 4.6, zc - .38, x - 2.6 + i * .5, y1 - 1.1, zc + .38), 'gold')
+solid(USB, cut(box(x - 4.75, y1 - 1.6, zc - 1.9, x + 4.75, y1 - .7, zc + 1.9, 1.85, 'y'), box(x - 4.46, y1 - 2, zc - 1.62, x + 4.46, y1, zc + 1.62, 1.6, 'y')), 'red')
 # display connector
 x0, y0, _ = B(12.7, 30.9, 0); x1, y1b, _ = B(28.2, 35.3, 0)
-solid('pcb', cut(box(x0, y0, -2, x1, y1b, 0, .15), box(x0 + 1.4, y0 - 1, -1.15, x1 - 1.4, y0 + 3.2, -.75)), 'ivory'); solid('pcb', box(x0 + .3, y0 + .1, -2.12, x1 - .3, y0 + 1.7, -1.6, .15), 'chip')
-for i in range(24): solid('pcb', box(x0 + 2 + i * .5, y1b - .1, -.35, x0 + 2.2 + i * .5, y1b + .9, -.05), 'tin')
+solid(EINK, cut(box(x0, y0, -2, x1, y1b, 0, .15), box(x0 + 1.4, y0 - 1, -1.15, x1 - 1.4, y0 + 3.2, -.75)), 'ivory'); solid(EINK, box(x0 + .3, y0 + .1, -2.12, x1 - .3, y0 + 1.7, -1.6, .15), 'chip')
+for i in range(24): solid(EINK, box(x0 + 2 + i * .5, y1b - .1, -.35, x0 + 2.2 + i * .5, y1b + .9, -.05), 'tin')
+
+def export():
+    for (part, mat), g in pool.items():
+        if BOARD and part.startswith(('shell', 'subframe', 'cover', 'btn')): continue
+        o = np.cumsum([0] + [len(x[0]) for x in g[:-1]])
+        m = trimesh.Trimesh(np.concatenate([x[0] for x in g]), np.concatenate([x[2] + k for x, k in zip(g, o)]), vertex_normals=np.concatenate([x[1] for x in g]), process=False)
+        im = g[0][4]
+        mt = material(mat) if im is None else trimesh.visual.material.PBRMaterial(name=im[0], baseColorTexture=im[1], roughnessFactor=im[2], metallicFactor=im[3])
+        m.visual = trimesh.visual.TextureVisuals(uv=np.concatenate([x[3] for x in g]) if im else None, material=mt)
+        scene.add_geometry(m, geom_name=f'{part}|{mat}', node_name=f'{part}|{mat}')
+    scene.export(sys.argv[1]); print('triangles', tris, 'pieces', len(pool), dict(count))
+if BOARD: export(); sys.exit()
 
 # ================================================================ display
 doc3, st3, ct3, lab3 = load('src/display.step'); D = st3.GetShape_s(lab3[0]); ds = list(each(D, TopAbs_SOLID))
@@ -249,21 +263,7 @@ for i, s in enumerate(ds):
 c = at(DISP, (8.86 + 35.86) / 2, 26.0, -77.8); print('active area centre', np.round(c, 2))
 h = 13.5; V = np.array([[-h, -h, 0], [h, -h, 0], [h, h, 0], [-h, h, 0]]) + np.array([c[0], c[1], c[2] + .012]); N = np.tile([0, 0, 1.], (4, 1)); F = np.array([[0, 1, 2], [0, 2, 3]])
 put('display', V, N, F, None, None, np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float), ('screen', Image.new('RGB', (8, 8), '#dcdcd6'), .8, 0))
-# ribbon: out of the panel, through the slot, back up to the connector
-path = [(-7.6, 2.36), (-8.75, 2.36)]
-def arc(cx, cz, r, a0, a1, k=14): return [(cx + r * math.cos(math.radians(a0 + (a1 - a0) * i / k)), cz + r * math.sin(math.radians(a0 + (a1 - a0) * i / k))) for i in range(1, k + 1)]
-path += arc(-8.75, 1.86, .5, 90, 180); path += [(-9.25, .2)]; path += arc(-8.05, .2, 1.2, 180, 270); path += [(1.2, -1.0)]
-path = np.array(path); t = np.gradient(path, axis=0); t /= np.linalg.norm(t, axis=1)[:, None]; nn = np.stack([-t[:, 1], t[:, 0]], 1)
-xs = sorted([-(-84.14) - XC, -(-69.0) - XC]); W0, W1 = xs[0], xs[1]
-for s_, mt in ((.06, 'polyimide'), (-.06, 'polyimide')):
-    ease = [min(max((1.9 - p[1]) / 2.2, 0), 1) for p in path]; ease = [e * e * (3 - 2 * e) for e in ease]      # narrower tail behind the slot
-    V = np.array([(x0_ + (x1_ - x0_) * e, p[0] + q[0] * s_, p[1] + q[1] * s_) for p, q, e in zip(path, nn, ease) for x0_, x1_ in ((W0, -5.8), (W1, 6.7))]); sg = 1 if s_ > 0 else -1
-    N = np.array([(0, q[0] * sg, q[1] * sg) for q in nn for _ in (0, 1)]); F = []
-    for i in range(len(path) - 1): F += [(2 * i, 2 * i + 1, 2 * i + 3), (2 * i, 2 * i + 3, 2 * i + 2)]
-    F = np.array(F); g = np.cross(V[F[0][1]] - V[F[0][0]], V[F[0][2]] - V[F[0][0]])
-    if g @ N[F[0][0]] < 0: F = F[:, ::-1]
-    put('display', V, N, F, mt)
-print('ribbon x', W0, W1)
+# the ribbon is drawn by the website (src/ribbon.js), because it bends when the display comes off
 
 # ================================================================ battery board
 doc4, st4, ct4, lab4 = load('src/interposer.step'); cp = Sequence_TDF_Label(); st4.GetComponents_s(lab4[0], cp)
@@ -281,10 +281,10 @@ for k in range(1, cp.Length() + 1):
 
 # ================================================================ battery (Sony NP-BJ1), microSD, volume caps
 bx0, bx1 = at(SUB, 156.55, 0, 0)[0], at(SUB, 125.3, 0, 0)[0]; by0, by1 = -26.0, 13.0; bz0, bz1 = at(SUB, 0, 0, 5.95)[2], at(SUB, 0, 0, .1)[2]
-solid('battery', box(bx0, by0 + 1.6, bz0, bx1, by1 - .9, bz1, 1.2, 'y'), 'battery', lindef=.01, ang=.12)
-solid('battery', box(bx0 + .05, by0, bz0 + .05, bx1 - .05, by0 + 1.62, bz1 - .05, 1.15, 'y'), 'battery_cap'); solid('battery', box(bx0 + .05, by1 - .92, bz0 + .05, bx1 - .05, by1, bz1 - .05, 1.15, 'y'), 'battery_cap')
+solid('battery', box(bx0, by0 + 1.6, bz0, bx1, by1 - .9, bz1, 2.75, 'y'), 'battery', lindef=.005, ang=.08)
+solid('battery', box(bx0 + .03, by0, bz0 + .03, bx1 - .03, by0 + 1.62, bz1 - .03, 1.7, 'y'), 'battery_cap', lindef=.005, ang=.1); solid('battery', box(bx0 + .05, by1 - .92, bz0 + .05, bx1 - .05, by1, bz1 - .05, 2.7, 'y'), 'battery_cap', lindef=.005, ang=.1)
 for px in (3.985, -6.2, -9.965): solid('battery', box(px - 1, by0 - .02, -6.68 - 1.3, px + 1, by0 + .1, -6.68 + 1.3), 'gold')
-lw, lh = bx1 - bx0 - 3.2, by1 - by0 - 4.6; lx, ly = (bx0 + bx1) / 2, (by0 + by1) / 2 + .3
+lw, lh = bx1 - bx0 - 5.9, by1 - by0 - 4.6; lx, ly = (bx0 + bx1) / 2, (by0 + by1) / 2 + .3
 V = np.array([[lx + lw / 2, ly - lh / 2, 0], [lx - lw / 2, ly - lh / 2, 0], [lx - lw / 2, ly + lh / 2, 0], [lx + lw / 2, ly + lh / 2, 0]]) + np.array([0, 0, bz0 - .02])
 put('battery', V, np.tile([0, 0, -1.], (4, 1)), np.array([[0, 1, 2], [0, 2, 3]]), None, None, np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float), ('battery_label', Image.new('RGB', (8, 8), '#eef0f1'), .55, 0))
 print('battery', [round(v, 2) for v in (bx0, by0, bz0, bx1, by1, bz1)], 'label', round(lw, 1), round(lh, 1))
@@ -292,14 +292,22 @@ x, y, _ = B(4.6, 11.4, 0); sd = box(x, y - 5.5, -1.25, x + 15, y + 5.5, -.5, .35
 sd = cut(sd, box(x - 1, y + 4.2, -3, x + 6.4, y + 7, 3), box(x + 7.6, y + 4.6, -3, x + 8.4, y + 7, 3)); solid('sd', sd, 'sd'); solid('sd', box(x + 14, y - 5.3, -1.45, x + 14.95, y + 4.4, -1.2, .1), 'sd')
 V = np.array([[x + 14, y - 5, 0], [x + 1.2, y - 5, 0], [x + 1.2, y + 3.9, 0], [x + 14, y + 3.9, 0]]) + np.array([0, 0, -1.262])
 put('sd', V, np.tile([0, 0, -1.], (4, 1)), np.array([[0, 1, 2], [0, 2, 3]]), None, None, np.array([[0, 0], [0, 1], [1, 1], [1, 0]], float), ('sd_label', Image.new('RGB', (8, 8), '#c8372d'), .5, 0))
-for part, yy, plus in (('vol_up', 43, 1), ('vol_down', 33, 0)):
-    cx, cy, cz = at(SHELL, 104.75, yy, -6.0); r = cyl((cx, cy, cz), 'x', 4.3, 1.9); f = BRepFilletAPI_MakeFillet(r)
+# Volume rocker (iPhone 4): one brushed plate with two caps. The shell gives the positions: caps 10 mm apart in 4.6 mm holes, with a
+# post between them for the plate's centre hole. The other sizes are scaled from a photo with the 10 mm as reference.
+cx, cy, cz = at(SHELL, 104.5, 38, -6.0); T = .5
+plate_ = box(cx - T, cy - 6.75, cz - 2.3, cx, cy + 6.75, cz + 2.3); f = BRepFilletAPI_MakeChamfer(plate_)
+for e in each(plate_, TopAbs_EDGE):
+    b = bbox(e); d = b[3:] - b[:3]
+    if d[0] > .4 and d[1] + d[2] < .01: f.Add(.55, TopoDS.Edge(e))
+solid('rocker', cut(f.Shape(), cyl((cx - 1, cy, cz), 'x', 2.8, 3)), 'rocker', lindef=.006, ang=.1)
+for dy, plus in ((5, 1), (-5, 0)):
+    y = cy + dy; r = cyl((cx - .1, y, cz), 'x', 4.0, 1.7); f = BRepFilletAPI_MakeFillet(r)
     for e in each(r, TopAbs_EDGE):
         b = bbox(e)
-        if b[3] - b[0] < .01 and b[0] > cx + 1: f.Add(.3, TopoDS.Edge(e))
-    r = f.Shape(); r = cut(r, box(cx + 1.72, cy - 1.15, cz - .16, cx + 3, cy + 1.15, cz + .16))
-    if plus: r = cut(r, box(cx + 1.72, cy - .16, cz - 1.15, cx + 3, cy + .16, cz + 1.15))
-    solid(part, fuse(r, cyl((20.8, cy, cz), 'x', 2, cx - 20.8 + .1)), 'steel', lindef=.006, ang=.12)
+        if b[3] - b[0] < .01 and b[0] > cx + 1: f.Add(.14, TopoDS.Edge(e))
+    r = cut(f.Shape(), box(cx + 1.4, y - .12, cz - 1.2, cx + 3, y + .12, cz + 1.2))
+    if plus: r = cut(r, box(cx + 1.4, y - 1.2, cz - .12, cx + 3, y + 1.2, cz + .12))
+    solid('rocker', r, 'rocker_cap', lindef=.004, ang=.08)
 
 # ================================================================ screws, standoffs, inserts, magnets
 for hx in (66, 101):
@@ -312,15 +320,8 @@ for sx, sy in ((122.59, 14.25), (159.26, 13.5)): csk_screw('screws_back', at(SUB
 zs = -6 + Z0
 insert('inserts_sub', at(SUB, 140.93, 54.35, .75), '-y'); flat_screw('screws_top', at(SHELL, 83.5, 58.75, -6), '-y', 4)
 for x_, y_, ax, sx_, sy_ in ((60.3, 8, 'x', 161.85, 5.93), (60.3, 38, 'x', 161.85, 35.92), (106.7, 8, '-x', 120.0, 5.93)):
-    insert('inserts_sub', at(SUB, sx_, sy_, .75), 'x' if ax == 'x' else '-x'); flat_screw('screws_left' if ax == 'x' else 'screws_right', at(SHELL, x_, y_, -6), ax, 4)
-for mx, my in ((125.0, 37.85), (140.43, 49.35), (156.85, 37.85)): solid('magnets_subframe', cyl(at(SUB, mx, my, 5.6), 'z', 5, 1), 'nickel', lindef=.01)
-for mx, my in ((184, -8.5), (184, 12.5), (185, 37.85), (200.925, 49.35), (216.85, 37.85), (217.85, -8.5), (217.85, 12.5)): solid('magnets_cover', cyl(at(COVER, mx, my, .5), 'z', 5, 1), 'nickel', lindef=.01)
+    insert('inserts_subl' if ax == 'x' else 'inserts_subr', at(SUB, sx_, sy_, .75), 'x' if ax == 'x' else '-x'); flat_screw('screws_left' if ax == 'x' else 'screws_right', at(SHELL, x_, y_, -6), ax, 4)
+for mx, my in ((125.0, 37.85), (140.43, 49.35), (156.85, 37.85)): solid('magnets_subframe', cyl(at(SUB, mx, my, 5.6), 'z', 5, 1), 'magnet', lindef=.01)
+for mx, my in ((184, -8.5), (184, 12.5), (185, 37.85), (200.925, 49.35), (216.85, 37.85), (217.85, -8.5), (217.85, 12.5)): solid('magnets_cover', cyl(at(COVER, mx, my, .5), 'z', 5, 1), 'magnet', lindef=.01)
 
-for (part, mat), g in pool.items():
-    o = np.cumsum([0] + [len(x[0]) for x in g[:-1]])
-    m = trimesh.Trimesh(np.concatenate([x[0] for x in g]), np.concatenate([x[2] + k for x, k in zip(g, o)]), vertex_normals=np.concatenate([x[1] for x in g]), process=False)
-    im = g[0][4]
-    mt = material(mat) if im is None else trimesh.visual.material.PBRMaterial(name=im[0], baseColorTexture=im[1], roughnessFactor=im[2], metallicFactor=im[3])
-    m.visual = trimesh.visual.TextureVisuals(uv=np.concatenate([x[3] for x in g]) if im else None, material=mt)
-    scene.add_geometry(m, geom_name=f'{part}|{mat}', node_name=f'{part}|{mat}')
-scene.export(sys.argv[1]); print('triangles', tris, 'pieces', len(pool), dict(count))
+export()

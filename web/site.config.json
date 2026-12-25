@@ -8,7 +8,9 @@
     "apart":   { "turn": 56,  "tilt": 17, "distance": 445, "x": 0.0,  "y": 0.0 },
     "sound":   { "turn": 40,  "tilt": 26, "distance": 220, "x": -0.24, "y": -0.03 },
     "numbers": { "turn": 208, "tilt": 12, "distance": 220, "x": 0.22, "y": -0.03 },
-    "bench":   { "turn": -14, "tilt": 6,  "distance": 215, "x": -0.27, "y": -0.03 }
+    "bench":   { "turn": -14, "tilt": 6,  "distance": 215, "x": -0.27, "y": -0.03 },
+    "board":   { "turn": 180, "tilt": 0, "distance": 205, "x": -0.17, "y": -0.02, "phoneY": 0.187, "phone": 1.12 },
+    "sandbox": { "turn": -8, "tilt": 5,  "distance": 215, "x": -0.17, "y": 0.0, "phoneY": 0.222, "phone": 1.25 }
   },
   "text": {}
 }
