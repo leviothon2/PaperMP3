@@ -69,10 +69,12 @@ roughnessFactor = clamp(roughnessFactor + brush * ${blast ? '.09' : '.22'}, .2, 
 }
 const BRUSH = /^(steel|nickel|brass|battery|rocker)$/, BLAST = /^(rocker_cap|black_steel)$/;
 export async function loadGlb(url, progress = () => {}) {
+  const parse = async (d) => { const root = (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(d, '')).scene; root.updateMatrixWorld(true); return root; };
+  if (typeof url !== 'string') return parse(url.slice().buffer);                      // packed into the script
   const res = await fetch(new URL(url, document.baseURI)); if (!res.ok) throw new Error(`model: ${res.status}`);
   const total = +res.headers.get('content-length') || 4.6e6, chunks = []; let n = 0;
   for (const rd = res.body.getReader(); ;) { const { done, value } = await rd.read(); if (done) break; chunks.push(value); n += value.length; progress(clamp(n / total)); }
-  const root = (await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(await new Blob(chunks).arrayBuffer(), '')).scene; root.updateMatrixWorld(true); return root;
+  return parse(await new Blob(chunks).arrayBuffer());
 }
 
 export class Device {

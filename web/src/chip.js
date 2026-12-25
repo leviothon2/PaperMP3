@@ -2,7 +2,7 @@
 import wasm from '../public/chip.wasm';
 import firmware from '../public/firmware.bin';
 import { MUSIC, PODCASTS } from './player.js';
-const url = (u) => new URL(u, document.baseURI).href, get = async (u) => { const r = await fetch(url(u)); if (!r.ok) throw new Error(`${u}: ${r.status}`); return new Uint8Array(await r.arrayBuffer()); };
+const url = (u) => new URL(u, document.baseURI).href, get = async (u) => { if (typeof u !== 'string') return u; const r = await fetch(url(u)); if (!r.ok) throw new Error(`${u}: ${r.status}`); return new Uint8Array(await r.arrayBuffer()); };
 const FLASH = 0x08000000, SIZE = 0x100000;
 
 /** Reads .bin, .hex and .elf files into [offset, bytes] pieces, or throws with a reason to show. */
