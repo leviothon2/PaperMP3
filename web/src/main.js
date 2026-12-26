@@ -11,7 +11,8 @@ import hand from '../../Documentation/Images/player-in-hand.jpg';
 const $ = (id) => document.getElementById(id), all = (q) => [...document.querySelectorAll(q)], calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 [['i-board', board], ['i-cad', cad], ['i-parts', parts], ['i-hand', hand]].forEach(([i, s]) => { $(i).src = s; });
 
-const player = new Player(), device = new Device($('stage'), config);
+const player = new Player(); let device;
+try { device = new Device($('stage'), config); } catch (e) { $('wait-text').textContent = 'This page draws in 3D, and WebGL is turned off or missing in this browser.'; $('bar').hidden = true; throw e; }
 for (const [k, v] of Object.entries({ paper: config.colours.paper, board: config.colours.board, accent: config.colours.accent })) document.documentElement.style.setProperty(`--${k}`, v);
 
 // ---- buttons: on the model, on the page and on the keyboard
