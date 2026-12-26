@@ -5,7 +5,7 @@
 <title>PaperMP3 player</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="A pocket music player with an e-ink screen. Take it apart and use its real firmware in your browser.">
-<meta name="claude:search" content="Launch page for PaperMP3, an open-hardware pocket music player with an e-ink screen. A 3D model runs its menus: press the buttons, take it apart with a slider, open the back, and shape the sound with a 10-band EQ. A board page names every part and follows its wiring. A sandbox runs a whole firmware file, yours or the released one, on an emulated board. Pale e-paper and black circuit-board sections.">
+<meta name="claude:search" content="Launch page for PaperMP3, an open-hardware pocket music player with an e-ink screen. A 3D model runs its menus: press the buttons, take it apart with a slider, open the back, and shape the sound with a 10-band EQ. A sandbox runs a whole firmware file, yours or the released one, on an emulated board. Pale e-paper and black circuit-board sections.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='6' y='1' width='20' height='30' rx='4' fill='%2385888d'/%3E%3Cpath d='M9 4h14v14H9z' fill='%23d9d8d0'/%3E%3Cpath d='M13 21h6v5h-6z' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="site.css">
 </head>
@@ -14,7 +14,8 @@
 <canvas id="stage" tabindex="0" aria-label="PaperMP3 in 3D. Click a button on the player to press it. Drag to turn it. Keys: Enter plays, arrows move, plus and minus change the volume."></canvas>
 <svg id="lines" aria-hidden="true"></svg>
 <div id="tags" role="group" aria-label="Parts"></div>
-<div id="names-layer" role="group" aria-label="Components"></div>
+<svg id="key-lines" aria-hidden="true"></svg>
+<div id="keys" role="group" aria-label="Player buttons"><button data-btn="2">Back</button><button data-btn="0">Play</button><button data-btn="1">Skip</button><button data-btn="3">Volume −</button><button data-btn="4">Volume +</button></div>
 <header id="top">
   <a href="#hero" class="logo">PaperMP3</a>
   <nav aria-label="Sections"><a href="#play">Try it</a><a href="#apart">Take it apart</a><a href="#sound">Sound</a><a href="#sandbox">Sandbox</a><a href="#build">Build one</a></nav>
@@ -23,22 +24,18 @@
 <main id="main">
   <section id="hero">
     <div class="copy">
-      <h1 data-t="hero.title">PaperMP3</h1>
-      <p class="lead" data-t="hero.lead">A pocket music player with an e-ink screen, a <span class="nb">hi-fi</span> DAC and a camera battery you can swap. Open hardware, about £50 in parts.</p>
+      <h1>PaperMP3</h1>
+      <p class="lead">A pocket music player with an e-ink screen, a <span class="nb">hi-fi</span> DAC and a camera battery you can swap. Open hardware, about £50 in parts.</p>
       <p class="acts"><a class="btn" href="#play">Try the player</a><a class="btn line" href="#build">Build one</a></p>
-      <p class="small" data-t="hero.note">This is the real V2 design, running its real menu code. Press its buttons.</p>
+      <p class="small">This is the real V2 design, running its real menu code. Press its buttons.</p>
     </div>
     <p id="wait" role="status"><span id="bar"></span><span id="wait-text">Loading the 3D model</span></p>
   </section>
 
   <section id="play">
     <div class="copy right">
-      <h2 data-t="play.title">Five buttons do everything</h2>
-      <p data-t="play.lead">Click the buttons on the player, or use these. They run through the same timing code as the real ones, so holding and double-pressing work too.</p>
-      <div class="pad" role="group" aria-label="Player buttons">
-        <button data-btn="2">Back</button><button data-btn="0" class="main">Play</button><button data-btn="1">Skip</button>
-        <button data-btn="3">Volume −</button><button data-btn="4">Volume +</button>
-      </div>
+      <h2>Five buttons do everything</h2>
+      <p>Click the buttons on the player. They run through the same timing code as the real ones, so holding and double-pressing work too.</p>
       <dl class="moves">
         <div><dt>Press play</dt><dd>choose or pause</dd></div>
         <div><dt>Double-press play</dt><dd>go back</dd></div>
@@ -51,21 +48,20 @@
 
   <section id="apart" class="board">
     <div class="copy top">
-      <h2 data-t="apart.title">Take it apart</h2>
-      <p data-t="apart.lead">Every part is placed from the CAD files used to build it. Drag the slider, turn the model, or choose a part.</p>
+      <h2>Take it apart</h2>
+      <p>Every part is placed from the CAD files used to build it. Drag the slider, turn the model, or choose a part.</p>
     </div>
     <div class="dock">
       <label for="explode">Assembled</label><input id="explode" type="range" min="0" max="1000" value="0" aria-label="Take the player apart"><span>In pieces</span>
       <div id="chips" role="group" aria-label="Parts"></div>
       <p id="part" aria-live="polite"></p>
-      <p id="more" hidden><a class="btn" href="#board">Explore the board</a></p>
     </div>
   </section>
 
   <section id="sound">
     <div class="copy wide right">
-      <h2 data-t="sound.title">Shape the sound</h2>
-      <p data-t="sound.lead">This is the player's own 10-band EQ code, running live in your browser. Drag a band and listen.</p>
+      <h2>Shape the sound</h2>
+      <p>This is the player's own 10-band EQ code, running live in your browser. Drag a band and listen.</p>
       <div class="eq"><canvas id="curve" aria-hidden="true"></canvas><div id="bands"></div></div>
       <div class="row"><button id="eq-play" class="btn">Play music</button><label class="pick">Preset <select id="preset"></select></label></div>
       <p id="eq-note" class="small" aria-live="polite"></p>
@@ -75,22 +71,21 @@
 
   <section id="numbers">
     <div class="copy">
-      <h2 data-t="numbers.title">Small, and open at the back</h2>
+      <h2 class="unseen">At a glance</h2>
       <ul class="figures">
         <li><b>35 h</b>estimated playback on one charge</li>
         <li><b>47 × 72 × 15</b>millimetres, including the volume bump</li>
-        <li><b>700 mAh</b>Sony NP-BJ1. The Nikon EN-EL19 fits too</li>
-        <li><b>4</b>shades of gray for album art</li>
+        <li><b>700 mAh</b>Sony NP-BJ1 or Nikon EN-EL19</li>
+        <li class="act"><div><b>Toolless</b>battery and microSD card. Press the corner with the two lines and the cover rocks open.</div><button id="shut" aria-pressed="true">Close the back</button></li>
+        <li><b>Safe updates</b>Firmware installs from the microSD card. The old version stays as a backup, and the player goes back to it if the new one keeps restarting.</li>
       </ul>
-      <p data-t="numbers.note">Press the corner with the two lines and the cover rocks open on its magnets. The battery and the microSD card come out without a tool.</p>
-      <p class="acts"><button id="shut" aria-pressed="true">Close the back</button></p>
     </div>
   </section>
 
   <section id="bench" class="board">
     <div class="copy wide right">
-      <h2 data-t="bench.title">Developer bench</h2>
-      <p data-t="bench.lead">See what the firmware is doing, and put it in situations that are awkward to set up on a desk.</p>
+      <h2>Developer bench</h2>
+      <p>See what the firmware is doing, and put it in situations that are awkward to set up on a desk.</p>
       <div class="bench">
         <div class="mirror"><canvas id="mirror" width="400" height="400" aria-label="The player's screen, pixel for pixel"></canvas><button id="shot-save">Save picture</button></div>
         <dl id="state"></dl>
@@ -107,16 +102,16 @@
 
   <section id="build" class="solid">
     <div class="wrap">
-      <h2 data-t="build.title">Build one</h2>
+      <h2>Build one</h2>
       <ol class="steps">
-        <li><img id="i-parts" alt="All the parts of the player laid out" loading="lazy"><h3>Order</h3><p>Get the V2 boards made from the <a href="https://github.com/leviothon2/PaperMP3/tree/main/Documentation/Hardware/Gerber_files">Gerber files</a> and buy the parts on the <a href="https://github.com/leviothon2/PaperMP3/tree/main/Documentation/Hardware/BOM">parts list</a>.</p></li>
-        <li><img id="i-shell" alt="The printed shell with its buttons" loading="lazy"><h3>Print</h3><p>Print the case from the <a href="https://github.com/leviothon2/PaperMP3/tree/main/Documentation/CAD">CAD files</a>, then melt in the inserts.</p></li>
-        <li><img id="i-half" alt="The player with its back cover off, showing the battery" loading="lazy"><h3>Flash and assemble</h3><p>Flash the <a href="https://github.com/leviothon2/PaperMP3/releases">firmware</a> before you close the case. Use a probe that supports 1.8 V. Then follow the <a href="https://github.com/leviothon2/PaperMP3/blob/main/Documentation/Assembly_Instructions.md">assembly guide</a>.</p></li>
-        <li><img id="i-hand" alt="The finished player in a hand" loading="lazy"><h3>Listen</h3><p>Copy music to a microSD card and put it in. Later firmware updates go through the card too.</p></li>
+        <li><img id="i-board" alt="An assembled V2 board with the display's cable plugged in" loading="lazy"><h3>Order</h3><p>Get the V2 boards made from the <a href="https://github.com/leviothon2/PaperMP3/tree/main/Documentation/Hardware/Gerber_files">Gerber files</a> and buy the parts on the <a href="https://github.com/leviothon2/PaperMP3/tree/main/Documentation/Hardware/BOM">parts list</a>.</p></li>
+        <li><img id="i-cad" alt="CAD model of the printed parts: shell, buttons, subframe and back cover" loading="lazy"><h3>Print</h3><p>Print the shell, subframe, back cover and three buttons from the <a href="https://github.com/leviothon2/PaperMP3/tree/main/Documentation/CAD">CAD files</a>.</p></li>
+        <li><img id="i-parts" alt="All the parts of the player laid out" loading="lazy"><h3>Flash and assemble</h3><p>Flash the <a href="https://github.com/leviothon2/PaperMP3/releases">firmware</a> first, with a probe that supports 1.8 V. Then follow the <a href="https://github.com/leviothon2/PaperMP3/blob/main/Documentation/Assembly_Instructions.md">assembly guide</a>: inserts and magnets, buttons, display and board, battery board, back cover.</p></li>
+        <li><img id="i-hand" alt="The finished player in a hand" loading="lazy"><h3>Listen</h3><p>Copy music to a microSD card and put it in. Enjoy :)</p></li>
       </ol>
       <div class="end">
-        <p data-t="build.note">PaperMP3 is one person's project. The V2 board is built and working, and every feature of firmware 3.1.0 has been tested on it. The firmware is written with AI.</p>
-        <p class="acts"><a class="btn" href="https://github.com/leviothon2/PaperMP3">See it on GitHub</a><a class="btn line" href="https://github.com/leviothon2/PaperMP3/releases">Download firmware</a><a class="btn line" href="#board">Explore the board</a></p>
+        <p>PaperMP3 is one person's project. The V2 board is built and working, and every feature of firmware 3.1.0 has been tested on it. The firmware is written with AI.</p>
+        <p class="acts"><a class="btn" href="https://github.com/leviothon2/PaperMP3">See it on GitHub</a><a class="btn line" href="https://github.com/leviothon2/PaperMP3/releases">Download firmware</a></p>
       </div>
       <footer id="credits">
         <p>Music: <em>Be Chillin</em> by Alexander Nakarada, <em>Isolation Waltz</em> by Bryan Teoh, <em>Bleu</em> by Komiku, and <em>City Sunshine</em>, <em>Frogs Legs Rag</em>, <em>Night in Venice</em>, <em>Painting Room</em> and <em>Shenzhen Nightlife</em> by Kevin MacLeod. All public domain (CC0), from FreePD, shortened. The podcasts were written for this page and are read by a computer voice.</p>
@@ -126,26 +121,6 @@
     </div>
   </section>
 </main>
-
-<section id="view-board" class="view" aria-labelledby="board-h" hidden>
-  <div class="side">
-    <p class="back"><a href="#apart">Back to the player</a></p>
-    <div id="board-home">
-      <h1 id="board-h">Inside the board</h1>
-      <p class="lead">Every part on the V2 mainboard, placed and wired exactly as in the design files. Choose a part on the board, or follow a connection.</p>
-      <svg id="map" viewBox="0 0 400 330" role="group" aria-label="How the main parts connect"></svg>
-      <div id="links" role="group" aria-label="Connections"></div>
-      <p id="link-text" class="small" aria-live="polite"></p>
-    </div>
-    <div id="board-part" hidden aria-live="polite">
-      <button id="board-all">Show everything</button>
-      <h2 id="bp-title"></h2><p id="bp-meta" class="small"></p><p id="bp-text"></p>
-      <h3>Connects to</h3><ul id="bp-wires"></ul>
-    </div>
-    <p class="small">Drag to turn, scroll or pinch to zoom. With every part named, zoom in to see the names that don't fit yet.</p>
-  </div>
-  <div class="tools"><button id="flip">Show the front</button><button id="names" aria-pressed="false">Name every part</button><button id="zoom-out" aria-label="Zoom out">−</button><button id="zoom-in" aria-label="Zoom in">+</button></div>
-</section>
 
 <section id="view-sandbox" class="view" aria-labelledby="sandbox-h" hidden>
   <div class="side">

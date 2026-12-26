@@ -1,6 +1,6 @@
 // npm run build    -> dist/, what GitHub Pages serves
-// npm run dev      -> http://localhost:8000 with live reload and the tuning panel
-// npm run preview  -> preview/, with the tuning panel and the models inside the script, for hosts that don't serve .glb files
+// npm run dev      -> http://localhost:8000 with live reload
+// npm run preview  -> preview/, with the model inside the script, for hosts that don't serve .glb files
 import * as esbuild from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,12 +9,12 @@ import { fileURLToPath } from 'node:url';
 process.chdir(path.dirname(fileURLToPath(import.meta.url)));
 const serve = process.argv.includes('--serve'), preview = process.argv.includes('--preview');
 const out = preview ? 'preview' : 'dist';
-for (const [f, how] of [['emulator.js', 'npm run emulator'], ['chip.wasm', 'npm run chip'], ['firmware.bin', 'npm run firmware'], ['papermp3.glb', ''], ['board.glb', '']])
+for (const [f, how] of [['emulator.js', 'npm run emulator'], ['chip.wasm', 'npm run chip'], ['firmware.bin', 'npm run firmware'], ['papermp3.glb', '']])
   if (!fs.existsSync(`public/${f}`)) { console.error(`public/${f} is missing.${how ? ` Run "${how}" first.` : ''}`); process.exit(1); }
 
 const options = {
   entryPoints: { site: 'src/main.js', 'chip-worker': 'src/chip-worker.js' }, outdir: out, bundle: true, format: 'esm', target: 'es2022', minify: !serve, sourcemap: serve,
-  define: { PREVIEW: String(preview || serve) }, logLevel: 'info', publicPath: '.',
+  logLevel: 'info', publicPath: '.',
   loader: { '.jpg': 'file', '.mp3': 'file', '.woff2': 'file', '.wasm': 'file', '.glb': preview ? 'binary' : 'file', '.bin': preview ? 'binary' : 'file' },
   assetNames: 'assets/[name]-[hash]',
 };

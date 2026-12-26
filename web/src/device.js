@@ -86,7 +86,7 @@ export class Device {
     this.key = new THREE.DirectionalLight('#ffffff', 1); this.key.position.set(-60, 110, 140); this.scene.add(this.key);
     this.rig = new THREE.Group(); this.scene.add(this.rig);
     this.camera = new THREE.PerspectiveCamera(24, 1, 5, 2000);
-    this.parts = {}; this.held = new Map(); this.apart = 0; this.want = 0; this.open = 0; this.wantOpen = 0; this.spin = { x: 0, y: 0, vx: 0, vy: 0 }; this.rock = 0; this.zoom = 1;
+    this.parts = {}; this.held = new Map(); this.apart = 0; this.want = 0; this.open = 0; this.wantOpen = 0; this.spin = { x: 0, y: 0, vx: 0, vy: 0 }; this.rock = 0;
     this.now = null; this.shot = 'hero'; this.dirty = 3; this.ray = new THREE.Raycaster();
     new ResizeObserver(() => this.resize()).observe(canvas); this.pointer();
   }
@@ -125,35 +125,30 @@ export class Device {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight; if (!w || !h) return;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, w < 760 ? 2 : 1.75)); this.renderer.setSize(w, h, false); this.w = w; this.h = h; this.dirty = 3;
   }
-  aim(name) { if (name !== this.shot) { this.shot = name; this.zoom = 1; this.home(); } }
+  aim(name) { if (name !== this.shot) { this.shot = name; this.home(); } }
   home() { Object.assign(this.spin, { home: true, vx: 0, vy: 0 }); this.dirty = 3; }
 
   pointer() {
     const el = this.canvas, at = (e) => { const b = el.getBoundingClientRect(); return new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2); };
     const hit = (e) => {                                   // the button under the pointer, or null
-      if (!this.parts.shell || this.board || this.apart > .3) return null; this.ray.setFromCamera(at(e), this.camera);
+      if (!this.parts.shell || this.apart > .3) return null; this.ray.setFromCamera(at(e), this.camera);
       const h = this.ray.intersectObjects(['shell', 'cover', ...BUTTONS].flatMap((n) => this.meshes(n)), false)[0], n = h?.object.userData.part; if (!BUTTONS.includes(n)) return null;
       return n === 'rocker' ? (this.parts.shell.worldToLocal(h.point).y > this.parts.rocker.userData.anchor.y ? BTN.up : BTN.down) : PRESS[n];
     };
-    let moved = 0;
-    el.addEventListener('pointerdown', (e) => {
-      const b = hit(e); el.focus({ preventScroll: true }); el.setPointerCapture(e.pointerId); moved = 0;
+        el.addEventListener('pointerdown', (e) => {
+      const b = hit(e); el.focus({ preventScroll: true }); el.setPointerCapture(e.pointerId);
       if (b !== null) { this.held.set(e.pointerId, { btn: b }); this.onpress?.(b, true); } else { this.held.set(e.pointerId, { x: e.clientX, y: e.clientY }); this.spin.home = false; el.classList.add('drag'); }
     });
     el.addEventListener('pointermove', (e) => {
       const h = this.held.get(e.pointerId);
-      if (!h) { if (e.pointerType === 'mouse') { el.classList.toggle('hot', this.board ? !!this.onhover?.(at(e)) : hit(e) !== null); } return; }
+      if (!h) { if (e.pointerType === 'mouse') { el.classList.toggle('hot', hit(e) !== null); } return; }
       if (h.btn !== undefined) return;
-      if (this.canzoom && this.held.size === 2) {          // pinch
-        const [p, q] = [...this.held.values()], d0 = Math.hypot(p.x - q.x, p.y - q.y); h.x = e.clientX; h.y = e.clientY; const d1 = Math.hypot(p.x - q.x, p.y - q.y); if (d0 > 5 && d1 > 5) this.zoom = clamp(this.zoom * d0 / d1, .3, 1.6); moved += 9; this.dirty = 3; return;
-      }
-      const dx = e.clientX - h.x, dy = e.clientY - h.y; moved += Math.abs(dx) + Math.abs(dy);
+      const dx = e.clientX - h.x, dy = e.clientY - h.y;
       this.spin.vy = -dx * .45; this.spin.vx = dy * .3; this.spin.y += this.spin.vy; this.spin.x = clamp(this.spin.x + this.spin.vx, -75, 75); h.x = e.clientX; h.y = e.clientY; this.dirty = 3;
     });
-    const up = (e) => { const h = this.held.get(e.pointerId); if (!h) return; this.held.delete(e.pointerId); if (h.btn !== undefined) this.onpress?.(h.btn, false); else if (e.type === 'pointerup' && moved < 6) this.ontap?.(at(e)); el.classList.remove('drag'); };
+    const up = (e) => { const h = this.held.get(e.pointerId); if (!h) return; this.held.delete(e.pointerId); if (h.btn !== undefined) this.onpress?.(h.btn, false); el.classList.remove('drag'); };
     for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(n, up);
     el.addEventListener('dblclick', (e) => { if (hit(e) === null) this.home(); });
-    el.addEventListener('wheel', (e) => { if (!this.canzoom) return; e.preventDefault(); this.zoom = clamp(this.zoom * Math.exp(e.deltaY * .0012), .3, 1.6); this.dirty = 3; }, { passive: false });
   }
   show(btn, on) { const n = Object.keys(PRESS).find((k) => PRESS[k] === btn); if (!this.parts.shell) return; if (n) this.parts[n].userData.down = on; else this.parts.rocker.userData.down = on ? (btn === BTN.up ? 1 : -1) : 0; this.dirty = 3; }
   select(name) {
@@ -170,8 +165,11 @@ export class Device {
       const r = this.room, q = this.config.explode.spread; goal.y += .5 - (r.top + r.bottom) / 2 / this.h;
       goal.distance = c.distance * this.h / 860 * Math.max(490 / (r.bottom - r.top), (wide ? 790 : 900) * (.35 + .65 * q) / r.width);
     } else if (!wide) { goal.x = 0; goal.y = c.phoneY ?? .165; goal.distance = c.distance * 1.45 * (c.phone ?? 1) * Math.max(1, (this.h / this.w) / 1.9); }
-    else goal.distance = c.distance / clamp((this.w / this.h) / 1.5, .55, 1);
-    goal.distance *= this.zoom * (1 + .34 * this.wantOpen); if (wide) goal.x += .015 * this.wantOpen;
+    else {
+      goal.distance = c.distance / clamp((this.w / this.h) / 1.5, .55, 1);
+      if (this.shot === 'play' && this.w < 1120) { goal.distance *= 1120 / this.w; goal.x -= .05 * (1120 - this.w) / 320; }   // room for the button names
+    }
+    goal.distance *= 1 + .34 * this.wantOpen; if (wide) goal.x += .015 * this.wantOpen;
     if (!this.now) this.now = { ...goal };
     let move = 0; for (const n of ['turn', 'tilt', 'distance', 'x', 'y']) { const d = goal[n] - this.now[n]; this.now[n] += d * k(260); move += Math.abs(d) * (n === 'x' || n === 'y' ? 100 : 1); }
     if (s.home) { const a = k(300); s.y = ((s.y + 180) % 360 + 360) % 360 - 180; move += Math.abs(s.x) + Math.abs(s.y); s.x -= s.x * a; s.y -= s.y * a; if (Math.abs(s.x) + Math.abs(s.y) < .02) { s.x = s.y = 0; s.home = false; } }
@@ -200,6 +198,8 @@ export class Device {
     this.ribbon.set(1 - .8 * seg(t, .84, .95), 1 - seg(t, .61, .7));
     const shut = t < .002 && o < .002; for (const p of this.inner) p.visible = !shut; if (shut) P.screws_back.visible = false;
   }
+  /** A point fixed to a part, given in the assembled frame, as pixels on the page. */
+  at(name, x, y, z) { const p = this.parts[name]; p.updateWorldMatrix(true, false); return this.project(V(x, y, z).applyMatrix4(p.matrixWorld)); }
   /** Where a part is on the page, in pixels. */
   place(name) {
     const p = this.parts[name], v = p.userData.anchor.clone(), at = { shell: [-14, 30, 4], pcb: [-10, 26, 0], cover: [12, -28, -10], magnets_cover: [0, 28.4, -10], screws_back: [-17.5, -30, -8], inserts: [17.5, -30, 2], standoffs: [-17.5, -30, -3], display: [0, 20, 2.5] }[name]; if (at) v.set(...at);

@@ -8,26 +8,26 @@ The site at <https://leviothon2.github.io/PaperMP3/>. It shows the V2 player in 
 2. In this folder, run `npm ci`, `npm run emulator`, `npm run chip` and `npm run firmware`. The last one downloads the 3.1.0 release.
 3. Run `npm run dev` and open <http://localhost:8000>.
 
-A "Tune this page" panel sets the colours, light, camera and text. Copy its settings into `site.config.json` to keep them. The published page doesn't show the panel.
+Colours, light and camera positions are in `site.config.json`. The text is in `index.html`.
 
 ## What's here
 
 | Path | Contents |
 |---|---|
-| `index.html`, `src/` | The page, the board page and the sandbox |
-| `site.config.json` | Colours, light, camera positions and text changes |
+| `index.html`, `src/` | The page and the sandbox |
+| `site.config.json` | Colours, light and camera positions |
 | `emulator/` | Stand-ins for the hardware, so the firmware's menu, font, button and EQ code runs on the main page |
 | `chip/` | The emulated board that runs a whole firmware file in the sandbox |
 | `audio/` | Music and podcasts, with [credits](audio/README.md) |
-| `public/papermp3.glb`, `public/board.glb` | The 3D models |
-| `src/board-data.json` | Parts, pads, connections and copper of the V2 mainboard |
-| `model/` | Scripts that made the models and the board data |
+| `public/papermp3.glb` | The 3D model |
+| `images/case.jpg` | The printed parts, rendered from that model |
+| `model/` | Scripts that made the model |
 
 ## The model
 
-The case, mainboard and battery board come from the project's STEP files. The battery, microSD card, screws, magnets, standoffs, inserts, headphone jack and USB-C port are modelled from their sizes. The volume rocker is scaled from a photo, using the 10 mm between the holes in the case.
+The case, mainboard and battery board come from the project's STEP files. The battery, microSD card, screws, magnets, standoffs, inserts, headphone jack, USB-C port and display connector are modelled from datasheets, footprints and photos. The volume rocker is scaled from a photo, using the 10 mm between the holes in the case.
 
-`model/build_model.py` needs [cadquery-ocp](https://pypi.org/project/cadquery-ocp/) and these files in `model/src/`: `case.step`, `pcb.step`, `interposer.step` and `display.step`. Only the case is in this repository. `model/compress.sh` then shrinks the result. `model/extract_board.py` reads the EasyEDA project.
+`model/build_model.py` needs [cadquery-ocp](https://pypi.org/project/cadquery-ocp/) and these files in `model/src/`: `case.step`, `pcb.step`, `interposer.step` and `display.step`. Only the case is in this repository. `model/compress.sh` then shrinks the result.
 
 ## Credits
 

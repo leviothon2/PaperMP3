@@ -3,7 +3,7 @@
 World frame: millimetres, x right, y up, z towards the viewer, origin at the centre of the PCB, z = 0 on its back.
 The case parts are placed by their own screw holes; parts with no CAD (battery, microSD, screws, inserts, magnets,
 standoffs, headphone jack, USB-C port, display connector and volume caps) are modelled here from datasheets, the
-assembly guide and photos. Usage: build_model.py out.glb, or build_model.py board.glb --board for the mainboard alone with every component separate."""
+assembly guide and photos. Usage: build_model.py out.glb"""
 import sys, math, collections
 import numpy as np, trimesh
 from PIL import Image
@@ -89,7 +89,6 @@ def mesh(sh, lindef=.02, ang=.15, faces=None):
 
 # ---------------------------------------------------------------- scene
 scene = trimesh.Scene(); scene.graph.base_frame = 'PaperMP3'
-BOARD = '--board' in sys.argv
 count = collections.Counter(); pool = collections.defaultdict(list); tris = 0
 def put(part, V, N, F, mat, M=None, uv=None, image=None):
     """Adds triangles to the named part. The website moves parts by the name before the first '|'."""
@@ -192,10 +191,10 @@ plate(st2.GetShape_s(comps.Value(1)), PCB, 'pcb', top, bot, (40, 65), 'fr4', 1.5
 def pick(d0, b, size, area):
     """Material of one face. b = its box in the part's own axes, size = the part's size, area = biggest side of the face."""
     c = [(b[i] + b[i + 3]) / 2 for i in range(3)]
-    if d0[0] in 'CR' and d0[1:].isdigit() or d0 in ('NC', 'THERM') or d0 in ('L1', 'L2'):
+    if d0[0] in 'CR' and d0[1:].isdigit() or d0 in ('L1', 'L2'):
         ax = 0 if size[0] >= size[1] else 1
         if abs(c[ax]) > .27 * size[ax]: return 'tin'
-        return 'ceramic' if d0[0] == 'C' or d0 == 'NC' else 'chip'
+        return 'ceramic' if d0[0] == 'C' else 'chip'
     if d0 == 'X1': return 'gold'
     if d0 == 'SDCARD': return 'steel'
     if d0.startswith('SW'): return 'steel'
@@ -209,7 +208,8 @@ for k in range(2, comps.Length() + 1):
     C = comps.Value(k); R = TDF_Label(); st2.GetReferredShape_s(C, R); cn = name(R); sh = st2.GetShape_s(C)
     if cn.startswith(('TopCopper', 'BottomCopper', 'TopSilk', 'BottomSilk', 'TopFpc', 'BottomFpc')) or 'HDR-TH' in cn or 'tp_small' in cn: continue
     d0 = cn.split('~')[0]
-    small = d0[0] in 'CR' and d0[1:].isdigit() or d0 in ('NC', 'THERM')
+    if d0 in ('NC', 'THERM'): continue                      # not fitted
+    small = d0[0] in 'CR' and d0[1:].isdigit()
     tol = (.05, .9) if small else (.03, .45); BRepMesh_IncrementalMesh(sh, tol[0], False, tol[1], True)
     per = collections.defaultdict(list)
     ref = st2.GetShape_s(R); rb = quick(ref); size = rb[3:] - rb[:3]; ctr = np.tile([(rb[0] + rb[3]) / 2, (rb[1] + rb[4]) / 2, 0], 2)
@@ -218,32 +218,36 @@ for k in range(2, comps.Length() + 1):
             bf = quick(f0); per[pick(d0, bf - ctr, size, max(bf[3:] - bf[:3]))].append(f)
     for m, fs in per.items():
         V, N, F = mesh(sh, *tol, fs)
-        groups[(d0 if BOARD else 'pcb', m)].append((V, N, F))
+        groups[('pcb', m)].append((V, N, F))
 for (part, m), g in groups.items():
     V = np.concatenate([x[0] for x in g]); N = np.concatenate([x[1] for x in g]); o = np.cumsum([0] + [len(x[0]) for x in g[:-1]]); F = np.concatenate([x[2] + i for x, i in zip(g, o)])
     put(part, V, N, F, m, PCB)
 
 # connectors missing from the board model
-JACK, USB, EINK = ('3.5mm', 'USB', 'EINK') if BOARD else ('pcb',) * 3
 def B(x, y, z): return (x - 20, y - 32.5, z)
-# headphone jack PJ-3401 (datasheet: 9.5 x 12.1 x 5.8, barrel 6 x 2.6, axis 3.3 above the board)
-x, y, _ = B(8, 65.95, 0)
-solid(JACK, cut(fuse(box(x - 4.75, y - 12.1, -5.8, x + 4.75, y, 0, .25), cyl((x, y - .1, -3.3), 'y', 6, 2.6)), cyl((x, y - 11.5, -3.3), 'y', 3.6, 15)), 'black', lindef=.01)
-solid(JACK, cut(box(x - 4.85, y - 10.2, -5.92, x + 4.85, y - .6, -.8, .2), box(x - 4.72, y - 11, -5.78, x + 4.72, y, 0)), 'nickel')
-# USB-C TYPEC-701-ARP16X7 (sealed, red gasket)
-x, y, _ = B(31.6, 0, 0); zc = -2.275; y1 = 35.0
-shell_o = box(x - 4.47, y1 - 7.4, zc - 1.63, x + 4.47, y1, zc + 1.63, 1.6, 'y'); shell_i = box(x - 4.17, y1 - 6.6, zc - 1.3, x + 4.17, y1 + 1, zc + 1.3, 1.28, 'y')
-solid(USB, cut(shell_o, shell_i), 'nickel', lindef=.01); solid(USB, box(x - 3.35, y1 - 6.7, zc - .35, x + 3.35, y1 - .9, zc + .35, .1), 'black')
-for i in range(12): solid(USB, box(x - 2.85 + i * .5, y1 - 4.6, zc - .38, x - 2.6 + i * .5, y1 - 1.1, zc + .38), 'gold')
-solid(USB, cut(box(x - 4.75, y1 - 1.6, zc - 1.9, x + 4.75, y1 - .7, zc + 1.9, 1.85, 'y'), box(x - 4.46, y1 - 2, zc - 1.62, x + 4.46, y1, zc + 1.62, 1.6, 'y')), 'red')
-# display connector
-x0, y0, _ = B(12.7, 30.9, 0); x1, y1b, _ = B(28.2, 35.3, 0)
-solid(EINK, cut(box(x0, y0, -2, x1, y1b, 0, .15), box(x0 + 1.4, y0 - 1, -1.15, x1 - 1.4, y0 + 3.2, -.75)), 'ivory'); solid(EINK, box(x0 + .3, y0 + .1, -2.12, x1 - .3, y0 + 1.7, -1.6, .15), 'chip')
-for i in range(24): solid(EINK, box(x0 + 2 + i * .5, y1b - .1, -.35, x0 + 2.2 + i * .5, y1b + .9, -.05), 'tin')
+# headphone jack PJ-3401 (datasheet: 9.5 x 12.1 x 5.8, barrel 6 x 2.6, axis 3.3 above the board). Its pins sit 1.8 and 11.7 behind the
+# front face, which puts that face level with the edge of the board.
+x, y = -12.0, 32.54
+solid('pcb', cut(fuse(box(x - 4.75, y - 12.1, -5.8, x + 4.75, y, 0, .25), cyl((x, y - .1, -3.3), 'y', 6, 2.7)), cyl((x, y - 11.5, -3.3), 'y', 3.6, 15)), 'black', lindef=.01)
+solid('pcb', cut(box(x - 4.85, y - 10.2, -5.92, x + 4.85, y - .6, -.8, .2), box(x - 4.72, y - 11, -5.78, x + 4.72, y, 0)), 'nickel')
+# USB-C TYPEC-701-ARP16X7 (sealed, red gasket). The gasket ends just short of the ledge inside the shell, at 34.72.
+x, zc, y1 = 11.5, -2.275, 34.2
+shell_o = box(x - 4.47, y1 - 6.8, zc - 1.63, x + 4.47, y1, zc + 1.63, 1.6, 'y'); shell_i = box(x - 4.17, y1 - 6.2, zc - 1.3, x + 4.17, y1 + 1, zc + 1.3, 1.28, 'y')
+solid('pcb', cut(shell_o, shell_i), 'nickel', lindef=.01); solid('pcb', box(x - 3.35, y1 - 6.3, zc - .35, x + 3.35, y1 - .9, zc + .35, .1), 'black')
+for i in range(12): solid('pcb', box(x - 2.85 + i * .5, y1 - 4.6, zc - .38, x - 2.6 + i * .5, y1 - 1.1, zc + .38), 'gold')
+solid('pcb', cut(box(x - 4.75, y1 - 1.3, zc - 1.9, x + 4.75, y1 + .1, zc + 1.9, 1.85, 'y'), box(x - 4.46, y1 - 2, zc - 1.62, x + 4.46, y1 + 1, zc + 1.62, 1.6, 'y')), 'red')
+for dx, w in [(d, .6) for d in (-3.28, -2.43, 2.43, 3.28)] + [(-1.75 + i * .5, .26) for i in range(8)]: solid('pcb', box(x + dx - w / 2, 26.8, -.22, x + dx + w / 2, y1 - 6.6, -.02), 'tin')
+for dx, y in ((-4.7, 27.35), (4.7, 27.35), (-4.49, 31.17), (4.49, 31.17)): solid('pcb', box(x + dx - .2, y - .7, zc, x + dx + .2, y + .7, 0), 'nickel')
+# display connector, 24 pins at 0.5 mm. The pins and side tabs follow the pads; the body and the black latch are measured from a photo.
+x = -.03; pins = [x - 5.75 + i * .5 for i in range(24)]
+body = fuse(box(x - 6.95, -1.45, -1.9, x + 6.95, .75, 0), box(x - 6.95, .7, -.4, x + 6.95, 1.8, 0), *[box(x + a, b, -1.9, x + c, d, 0) for a, b, c, d in ((-7.5, -1.85, -6.9, 1.95), (6.9, -1.85, 7.5, 1.95), (-7.5, -1.85, -6.3, -1.4), (6.3, -1.85, 7.5, -1.4))])
+solid('pcb', cut(body, box(x - 6.35, -3, -1.2, x + 6.35, 1.25, -.8)), 'ivory')
+solid('pcb', cut(box(x - 6.85, .8, -1.75, x + 6.85, 2.9, -1.2, .12, 'x'), *[box(p - .14, .5, -3, p + .14, 1.9, 0) for p in pins]), 'black')
+for p in pins: solid('pcb', box(p - .1, .7, -1.3, p + .1, 2.0, -.75), 'tin'); solid('pcb', box(p - .1, 1.8, -.75, p + .1, 2.0, 0), 'tin'); solid('pcb', box(p - .1, 1.9, -.2, p + .1, 3.0, 0), 'tin')
+for a, b in ((-8.4, -7.5), (7.5, 8.35)): solid('pcb', box(x + a, -1.4, -.3, x + b, 1.1, 0), 'tin')
 
 def export():
     for (part, mat), g in pool.items():
-        if BOARD and part.startswith(('shell', 'subframe', 'cover', 'btn')): continue
         o = np.cumsum([0] + [len(x[0]) for x in g[:-1]])
         m = trimesh.Trimesh(np.concatenate([x[0] for x in g]), np.concatenate([x[2] + k for x, k in zip(g, o)]), vertex_normals=np.concatenate([x[1] for x in g]), process=False)
         im = g[0][4]
@@ -251,7 +255,6 @@ def export():
         m.visual = trimesh.visual.TextureVisuals(uv=np.concatenate([x[3] for x in g]) if im else None, material=mt)
         scene.add_geometry(m, geom_name=f'{part}|{mat}', node_name=f'{part}|{mat}')
     scene.export(sys.argv[1]); print('triangles', tris, 'pieces', len(pool), dict(count))
-if BOARD: export(); sys.exit()
 
 # ================================================================ display
 doc3, st3, ct3, lab3 = load('src/display.step'); D = st3.GetShape_s(lab3[0]); ds = list(each(D, TopAbs_SOLID))

@@ -1,7 +1,7 @@
 // The display's flat cable. In place it leaves the panel, bends through the slot in the board and comes back up to its connector.
 // When the display comes off, the cable lets go of the connector, straightens, and is drawn out through the slot.
 import * as THREE from 'three';
-const N = 72, START = [-7.6, 2.36], FRONT = [-8.8, 6.34], TAIL = [-5.8, 6.7];     // mm, in the board's frame
+const N = 72, START = [-7.6, 2.36], FRONT = [-8.8, 6.34], TAIL = [-6.28, 6.22];     // mm, in the board's frame
 const L1 = 1.15, R1 = .5, L2 = 1.66, R2 = 1.2, L3 = 9.25, B1 = R1 * Math.PI / 2, B2 = R2 * Math.PI / 2, LEN = L1 + B1 + L2 + B2 + L3;
 export class Ribbon {
   constructor(brush) {

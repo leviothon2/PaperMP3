@@ -388,9 +388,18 @@ void chip_card(int in) { s_card_in = in; pin_in(2, 5, !in); cpu_until = cpu.cycl
 void chip_battery(int mv) { s_vbat = mv; }
 const float *chip_ink(void) { return s_ink; }
 uint32_t chip_ink_event(void) { uint32_t e = s_ink_dirty; s_ink_dirty = 0; return e; }                                       // 1 scan, 2 flashing refresh
+static float gain(uint8_t v) { return v == 0xFF ? 0 : powf(10, -0.025f * v); }                      // 0.5 dB steps
 uint32_t chip_audio(float *out, uint32_t max) {                                   // stereo frames at chip_audio_rate(), with the DAC's volume applied
     uint32_t n = s_aw - s_ar; if (n > AUDIO_N) { s_ar = s_aw - AUDIO_N; n = AUDIO_N; } if (n > max) n = max;
-    float l = CR(9, 2) == 0xFF ? 0 : powf(10, -0.025f * CR(9, 2)), r = CR(9, 1) == 0xFF ? 0 : powf(10, -0.025f * CR(9, 1)); for (uint32_t i = 0; i < n; i++, s_ar++) { out[2 * i] = (float)s_audio[s_ar & (AUDIO_N - 1)][0] * 0x1p-31f * l; out[2 * i + 1] = (float)s_audio[s_ar & (AUDIO_N - 1)][1] * 0x1p-31f * r; } return n;
+    if (CR(7, 4) & 0x10) {                                                        // DSD as DoP: 16 one-bit samples in the middle of each word, averaged, then smoothed over 4 words
+        static float h[2][4]; float g[2] = { gain(CR(7, 1)), gain(CR(7, 0)) };
+        for (uint32_t i = 0; i < n; i++, s_ar++) for (int c = 0; c < 2; c++) { h[c][s_ar & 3] = (float)(2 * __builtin_popcount((uint32_t)s_audio[s_ar & (AUDIO_N - 1)][c] >> 8 & 0xFFFF) - 16) / 64; out[2 * i + c] = (h[c][0] + h[c][1] + h[c][2] + h[c][3]) * g[c]; }
+        return n;
+    }
+    // with PCM_VOL_BEQA set, channel B follows channel A's volume register; the mute bits stay separate
+    float g[2] = { CR(9, 3) & 2 ? 0 : gain(CR(9, 2)), CR(9, 3) & 1 ? 0 : gain(CR(9, CR(9, 3) & 0x40 ? 2 : 1)) };
+    for (uint32_t i = 0; i < n; i++, s_ar++) for (int c = 0; c < 2; c++) out[2 * i + c] = (float)s_audio[s_ar & (AUDIO_N - 1)][c] * 0x1p-31f * g[c];
+    return n;
 }
 uint32_t chip_audio_rate(void) { return s_audio_rate; }
 uint32_t chip_stat(int k) { switch (k) { case 0: return s_hclk; case 1: return s_scans; case 2: return s_fulls; case 3: return S.nrd; case 4: return S.nwr; case 5: return cpu.halted; case 6: return cpu.wfi && s_scr & 4; case 7: return (uint32_t)(cpu_insns / 1000000u); case 8: return (uint32_t)s_audio_frames; case 9: return cpu.r[15]; case 10: return !(CR(2, 0) & 0x10); case 11: return CR(9, 2); } return 0; }
