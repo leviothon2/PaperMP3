@@ -4,7 +4,7 @@ Download the spreadsheet: [PaperMP3_V2_BOM.xlsx](PaperMP3_V2_BOM.xlsx). LCSC num
 
 You also need a battery, either a Sony NP-BJ1 or a Nikon EN-EL19, and an iPhone 4 volume rocker.
 
-> **Check two rows before ordering.** The part numbers for `THERM` and `NC` do not match their values: `THERM` is 10 kΩ but its part number is a 47 kΩ resistor, and `NC` is 100 pF but its part number is a 100 nF capacitor. Go by the value.
+> **Leave `NC` and `THERM` empty.** The board has pads for them, but neither part is fitted.
 
 ## Mainboard
 
@@ -25,7 +25,7 @@ You also need a battery, either a Sony NP-BJ1 or a Nikon EN-EL19, and an iPhone 
 | 1 | 10uH | L3 | PROD | PSTMAA201210-100MB | LCSC [C45385180](https://www.lcsc.com/search?q=C45385180) |
 | 1 | TPS7A2018PDBVR | LDO | TI | TPS7A2018PDBVR | LCSC [C963429](https://www.lcsc.com/search?q=C963429) |
 | 1 | STM32U575RGT6 | MCU | ST | STM32U575RGT6 | LCSC [C5270980](https://www.lcsc.com/search?q=C5270980) |
-| 1 | 100pF | NC | muRata | GRM155R71H104KE14J | LCSC |
+| 0 | Not fitted | NC |  |  |  |
 | 1 | nPM1300-QEAA-R | PMIC | NORDIC | nPM1300-QEAA-R | LCSC [C7466043](https://www.lcsc.com/search?q=C7466043) |
 | 1 | AO3402 | Q1 | AOS | AO3402 | LCSC [C14385](https://www.lcsc.com/search?q=C14385) |
 | 5 | 330kΩ | R1, R11, R12, R13, R19 | FOJAN | FRC0402F3303TS | LCSC [C2909349](https://www.lcsc.com/search?q=C2909349) |
@@ -34,7 +34,7 @@ You also need a battery, either a Sony NP-BJ1 or a Nikon EN-EL19, and an iPhone 
 | 1 | 3Ω | R9 | FOJAN | FRC0402F3R00TS | LCSC [C2933093](https://www.lcsc.com/search?q=C2933093) |
 | 1 | WQ21801-B2180-7F | SDCARD | FOXCONN | WQ21801-B2180-7F | LCSC [C2836427](https://www.lcsc.com/search?q=C2836427) |
 | 3 | SKRBACE010 | SW1, SW2, SW3 | ALPSALPINE | SKRBACE010 | LCSC [C139789](https://www.lcsc.com/search?q=C139789) |
-| 1 | 10kΩ | THERM | YAGEO | AC0402FR-0747KL | LCSC |
+| 0 | Not fitted | THERM |  |  |  |
 | 1 | TXS02612RTWR | U1 | TI | TXS02612RTWR | LCSC [C140276](https://www.lcsc.com/search?q=C140276) |
 | 1 | TXB0106RGYR | U2 | TI | TXB0106RGYR | LCSC [C2652978](https://www.lcsc.com/search?q=C2652978) |
 | 1 | USBLC6-2SC6 | U3 | GOODWORK | USBLC6-2SC6 | LCSC [C21713975](https://www.lcsc.com/search?q=C21713975) |
